@@ -29,7 +29,7 @@
   var packName = function (qty) { return qty === 1 ? '1 pieza' : qty + ' piezas'; };
 
   /* ------------------------------------------------------------ lectura */
-  var PRODUCT = 'id title handle status featuredMedia { preview { image { url } } } ' +
+  var PRODUCT = 'id title handle status featuredMedia { preview { image { url } } } media(first: 50) { nodes { preview { image { url } } } } ' +
     'options { id name values } ' +
     'variants(first: 100) { nodes { id title price compareAtPrice sku inventoryPolicy selectedOptions { name value } inventoryItem { tracked } image { url } } } ' +
     'metafield(namespace: "' + NS + '", key: "' + KEY + '") { value updatedAt } ' +
@@ -115,6 +115,7 @@
       // piezas con precios distintos: el bloque suma las piezas que elige la clienta y resta esto (monto fijo o %)
       if (ctx.porPiezas) { if (b.priceType === 'percent') out.pct = Number(b.value) || 0; else out.off = b.priceType === 'amount' ? Number(b.value) || 0 : 0; }
       if (bd && bd.text) out.badge = bd.text;
+      if (b.soldOut) out.soldOut = true;
       return out;
     });
     // un regalo de producto sin producto elegido no se publica (mandaría "undefined" al carrito)
@@ -128,6 +129,9 @@
       dealId: ctx.dealId, name: state.name, locale: 'es-MX', decimals: state.settings.noDecimals ? 0 : 2,
       variantId: (bars[0] && bars[0].variantId) || undefined, unitCompareAt: ctx.unitCompare,
       title: state.blockTitle, preselected: state.preselected, bars: bars,
+      // Settings → Variants / Pricing / Active dates (los lee el bloque de la tienda)
+      discountName: state.discountName || undefined, mixLabel: state.mixLabel || undefined, perItem: !!state.settings.perItem || undefined, noCompare: state.settings.compareAt === false || undefined,
+      start: fechas(state).start, end: fechas(state).end,
       gifts: { title: state.gifts.title, subtitle: state.gifts.subtitle || undefined, items: items,
         // opciones de Kaching: ocultar hasta desbloquear, etiqueta y portada en las bloqueadas, sumar al precio tachado
         hideLocked: !!state.gifts.hideLocked, lockedLabels: state.gifts.lockedLabels !== false,
@@ -138,6 +142,12 @@
       market: state.market, paises: state.paises && state.paises.length ? state.paises : undefined
     };
   };
+  // Active dates (hora de México, GMT-6 como dice el panel) → ISO; sin fecha de fin = sin fin
+  function fechas(state) {
+    var st = state.settings || {}, iso = function (d, t) { var x = new Date(d + 'T' + (t || '00:00') + ':00-06:00'); return isNaN(x) ? undefined : x.toISOString(); };
+    return { start: st.startDate ? iso(st.startDate, st.startTime) : undefined, end: st.hasEnd && st.endDate ? iso(st.endDate, '23:59') : undefined };
+  }
+  ONB.fechas = fechas;
   // vuelve a llenar el editor con una oferta guardada (lo que no viene se queda como estaba)
   ONB.applyConfig = function (state, cfg) {
     if (!cfg || !cfg.bars) return state;
@@ -145,10 +155,15 @@
     state.market = cfg.market || 'All markets'; state.paises = cfg.paises || null;
     state.blockTitle = cfg.title || state.blockTitle;
     state.preselected = cfg.preselected != null ? cfg.preselected : state.preselected;
+    state.mixLabel = cfg.mixLabel || ''; state.discountName = cfg.discountName || ''; state.thumb = cfg.thumb || '';
+    state.settings.perItem = !!cfg.perItem; state.settings.compareAt = !cfg.noCompare; state.settings.noDecimals = cfg.decimals === 0;
+    var mx = function (iso) { var d = new Date(Date.parse(iso) - 6 * 36e5).toISOString(); return [d.slice(0, 10), d.slice(11, 16)]; };
+    if (cfg.start) { var a = mx(cfg.start); state.settings.startDate = a[0]; state.settings.startTime = a[1]; }
+    state.settings.hasEnd = !!cfg.end; if (cfg.end) state.settings.endDate = mx(cfg.end)[0];
     state.bars = cfg.bars.map(function (b) {
       // ofertas por piezas: se abren como "Amount off" / "Percentage off" (así se ven y se editan en el panel)
       var tipo = b.pct != null ? ['percent', b.pct] : b.off != null ? (b.off ? ['amount', b.off] : ['default', 0]) : ['fixed', b.price];
-      return { qty: b.qty, priceType: tipo[0], value: tipo[1], title: b.title, subtitle: b.subtitle, label: b.label, qtySelector: false, soldOut: false, img: b.image };
+      return { qty: b.qty, priceType: tipo[0], value: tipo[1], title: b.title, subtitle: b.subtitle, label: b.label, qtySelector: false, soldOut: !!b.soldOut, img: b.image };
     });
     var badges = [];
     cfg.bars.forEach(function (b, i) { if (b.badge) badges.push({ bar: i, style: 'simple', text: b.badge, size: 12, color: (cfg.style && cfg.style.colors.badgeText) || '#ffffff', bg: (cfg.style && cfg.style.colors.badgeBg) || '#c9a08f' }); });
@@ -253,6 +268,8 @@
     var nuevos = {}, paso = Promise.resolve();
     var regalos = state.on.gifts ? state.gifts.items.filter(function (g) { return g.type === 'product' && g.variant; }) : [];
     var nombre = (state.name || p.title).slice(0, 60);
+    // Discount name del panel = lo que la clienta ve en carrito y checkout: "<nombre> · <título de la barra>"
+    var titulo = function (b) { return state.discountName ? state.discountName + ' · ' + (b.title || 'pack de ' + b.qty) : 'Onnexa · ' + nombre + ' · pack de ' + b.qty; };
     Object.keys(viejos).forEach(function (k) {
       paso = paso.then(function () {
         return q('mutation($id: ID!) { discountAutomaticDelete(id: $id) { userErrors { field message } } }', { id: viejos[k] })
@@ -273,7 +290,7 @@
         paso = paso.then(function () {
           log('Precio del pack de ' + b.qty + ' (' + (pct != null ? '−' + pct + '%' : '−$' + extra + ' en total') + ' desde ' + b.qty + ' piezas)…');
           return q('mutation($d: DiscountAutomaticBasicInput!) { discountAutomaticBasicCreate(automaticBasicDiscount: $d) { automaticDiscountNode { id } userErrors { field message } } }', { d: {
-            title: 'Onnexa · ' + nombre + ' · pack de ' + b.qty, startsAt: new Date().toISOString(),
+            title: titulo(b), startsAt: fechas(state).start || new Date().toISOString(), endsAt: fechas(state).end || null,
             combinesWith: { orderDiscounts: true, productDiscounts: true, shippingDiscounts: true },
             minimumRequirement: { quantity: { greaterThanOrEqualToQuantity: String(b.qty) } },
             customerGets: { value: valor, items: { products: multi ? { productsToAdd: [p.id] } : { productVariantsToAdd: [base.id] } } }

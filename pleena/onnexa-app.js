@@ -52,6 +52,10 @@
     // sus variantes (modelos) para verlas en el editor; la vista previa vuelve al país principal
     window.__variantes = product.variants.nodes.map(function (v) { return { titulo: v.title, precio: Number(v.price), img: v.image ? v.image.url : '' }; });
     window.__tasa = 1; window.__monedaPrev = null;
+    // Edit image: las fotos del producto; Variants: el nombre de su opción ("Cantidad de piezas")
+    window.__fotos = (product.media ? product.media.nodes : []).map(function (m) { return m.preview && m.preview.image && m.preview.image.url; }).filter(Boolean);
+    window.__opcion = product.options && product.options[0] && product.options[0].name !== 'Title' ? product.options[0].name : '';
+    window.__thumb = (cfg && cfg.thumb) || img;
     var pp = document.getElementById('prevPais'); if (pp) pp.selectedIndex = 0;
     var po = document.querySelector('#prevProd option'); if (po) po.textContent = product.title;
     var si = document.getElementById('storeImg'); if (si) { si.src = img; si.style.display = img ? '' : 'none'; }
@@ -59,6 +63,7 @@
     var nuevo = JSON.parse(JSON.stringify(plantilla));
     Object.keys(state).forEach(function (k) { delete state[k]; });
     Object.assign(state, nuevo);
+    state.mixLabel = '';
     if (cfg && cfg.bars) ONB.applyConfig(state, cfg);
     else {
       // oferta nueva: nada del Reedle Shot de la maqueta (fotos, precios ni regalos de Pleena, que en otras tiendas no existen)
@@ -113,6 +118,28 @@
     elegir.then(function (id) { if (id) return ONB.getProduct(id).then(function (p) { abrir(p, null); }); })
       .catch(function (e) { toast(e.message); });
   };
+
+  // Edit image de cada barra: una foto del producto, o ninguna (la tienda repite la foto del producto según las piezas)
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-barimg]'); if (!b) return;
+    e.stopPropagation(); e.preventDefault();
+    var bar = state.bars[Number(b.getAttribute('data-barimg'))]; if (!bar) return;
+    var fotos = window.__fotos || [], caja = document.createElement('div');
+    caja.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px';
+    caja.innerHTML = '<div style="background:#fff;border-radius:12px;max-width:560px;width:100%;max-height:80vh;overflow:auto;padding:16px">' +
+      '<b style="display:block;margin-bottom:10px">Imagen de "' + (bar.title || 'la barra') + '"</b>' +
+      '<button data-foto="" class="btn" style="margin-bottom:10px">Sin imagen propia: foto del producto × piezas</button>' +
+      '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(84px,1fr));gap:8px">' +
+      fotos.map(function (u) { return '<button data-foto="' + u + '" style="padding:0;border:2px solid ' + (bar.img && bar.img.split('?')[0] === u.split('?')[0] ? '#111' : '#e3e3e3') + ';border-radius:8px;background:#fff;cursor:pointer"><img src="' + u + (u.indexOf('?') > -1 ? '&' : '?') + 'width=200" style="width:100%;aspect-ratio:1;object-fit:cover;border-radius:6px;display:block" alt=""></button>'; }).join('') +
+      '</div>' + (fotos.length ? '' : '<p>Este producto no tiene fotos.</p>') +
+      '<div style="text-align:right;margin-top:12px"><button data-cerrar class="btn">Cancelar</button></div></div>';
+    caja.addEventListener('click', function (ev) {
+      var f = ev.target.closest('[data-foto]');
+      if (f) { var u = f.getAttribute('data-foto'); bar.img = u ? u + (u.indexOf('?') > -1 ? '&' : '?') + 'width=300' : ''; }
+      if (f || ev.target === caja || ev.target.closest('[data-cerrar]')) { caja.remove(); renderEditor(); renderPreview(); }
+    });
+    document.body.appendChild(caja);
+  }, true);
 
   // Free gift: el regalo es un producto de la tienda (p. ej. el ebook que creamos), elegido con el selector de Shopify como en Kaching
   document.addEventListener('click', function (e) {

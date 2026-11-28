@@ -679,10 +679,10 @@ function widgetHTML(sel, prices){
     h += `<div class="pb-bar ${b.soldOut?"soldout":""}" role="radio" aria-checked="${i===sel}" data-i="${i}">
       ${badges.map(x=>`<span class="pb-badge ${x.style}" style="background:${x.bg};color:${x.color};font-size:${x.size}px;--fold:${darken(x.bg,.35)}">${esc(fill(x.text,v))}</span>`).join("")}
       <span class="pb-radio"></span>
-      <img src="${b.img}" alt="" onerror="this.style.visibility='hidden'">
+      <img src="${b.img||window.__thumb||""}" alt="" onerror="this.style.visibility='hidden'">
       <div class="pb-mid"><div class="pb-l1"><span class="pb-bt">${esc(fill(b.title,v))}</span>${b.label?`<span class="pb-label">${esc(fill(b.label,v))}</span>`:""}</div>
         ${b.subtitle?`<div class="pb-sub">${esc(fill(b.soldOut?"Agotado":b.subtitle,v))}</div>`:""}
-        ${b.qtySelector?`<div class="pb-qty"><i>−</i><span>${b.qty}</span><i>+</i></div>`:""}</div>
+        ${b.soldOut&&!b.subtitle?'<div class="pb-sub">Agotado</div>':""}${i===sel&&(window.__variantes||[]).length>1?`<div style="margin-top:6px;font-size:11px;color:#555">${esc(s.mixLabel||window.__opcion||"Modelo")}${Array.from({length:b.qty},()=>`<div style="margin-top:4px;border:1px solid #ccc;border-radius:6px;padding:4px 8px;background:#fff">${esc(window.__variantes[0].titulo)} ▾</div>`).join("")}</div>`:""}</div>
       <div class="pb-right"><div class="pb-price">${wm(shown)}${s.settings.perItem?"<small>c/u</small>":""}</div>${full>price?`<div class="pb-full">${wm(s.settings.perItem?full/b.qty:full)}</div>`:""}</div>
     </div>`;
   });
@@ -932,13 +932,9 @@ function renderEditor(){
   const s=state, st=s.settings, barOpts=sel=>s.bars.map((b,i)=>`<option value="${i}" ${i===sel?"selected":""}>Bar #${i+1} — ${esc(b.title)}</option>`).join("");
 
   const products = `
-    <label class="chk"><input type="radio" name="pv"> All products</label>
-    <label class="chk"><input type="radio" name="pv" checked> Selected products</label>
-    <label class="chk"><input type="radio" name="pv"> Selected collections</label>
     <div class="row nowrap" style="background:#f7f7f7;border-radius:10px;padding:8px;margin:8px 0">
       <img src="${window.__prodImg||s.bars[0].img}" style="width:36px;height:36px;border-radius:6px;object-fit:cover" alt="">
-      <b style="flex:1;font-size:12px">${esc(window.__prodTitulo||"Producto")}${(window.__variantes||[]).length>1?`<span style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;font-weight:500">${window.__variantes.map(v=>`<span style="display:inline-flex;align-items:center;gap:6px;background:#fff;border:1px solid #e3e3e3;border-radius:999px;padding:3px 10px 3px 3px">${v.img?`<img src="${v.img}" style="width:22px;height:22px;border-radius:50%;object-fit:cover" alt="">`:""}${esc(v.titulo)} · ${mx(v.precio)}</span>`).join("")}</span>`:""}</b><button class="btn sm" data-demo="Remove product">🗑</button></div>
-    <button class="btn dark block" data-demo="Opens Shopify product picker">⊕ Select more products</button>`;
+      <b style="flex:1;font-size:12px">${esc(window.__prodTitulo||"Producto")}${(window.__variantes||[]).length>1?`<span style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;font-weight:500">${window.__variantes.map(v=>`<span style="display:inline-flex;align-items:center;gap:6px;background:#fff;border:1px solid #e3e3e3;border-radius:999px;padding:3px 10px 3px 3px">${v.img?`<img src="${v.img}" style="width:22px;height:22px;border-radius:50%;object-fit:cover" alt="">`:""}${esc(v.titulo)} · ${mx(v.precio)}</span>`).join("")}</span>`:""}</b></div>`;
 
   const settings = `
     ${inp("name","Name (only visible for you)")}
@@ -946,27 +942,19 @@ function renderEditor(){
     ${inp("discountName","Discount name (shown in cart/checkout)")}
     <div class="sect"><b>Visibility</b>
       <div class="field"><label>Markets</label><select data-p="market">${(window.__mercados||[{nombre:"Mexico"}]).map(m=>`<option ${s.market===m.nombre?"selected":""}>${esc(m.nombre)}</option>`).join("")}<option ${s.market==="All markets"?"selected":""}>All markets</option></select></div>
-      ${chk("settings.excludeB2b","Exclude B2B customers","No se muestra a clientes B2B")}
-      ${chk("settings.onlyWidget","Apply discount only via bundle widget","El precio del paquete solo aplica si lo eligen en el bloque")}</div>
+</div>
     <div class="sect"><b>Active dates</b>
       <div class="grid2">${inp("settings.startDate","Start date",{type:"date"})}${inp("settings.startTime","Start time (GMT-6)",{type:"time"})}</div>
       ${chk("settings.hasEnd","Set end date")}
       ${st.hasEnd?inp("settings.endDate","End date",{type:"date"}):""}</div>
     <div class="sect"><b>Variants</b>
-      ${chk("settings.diffVariants","Let customers choose different variants for each item","Ej. un color distinto por pieza")}
-      ${chk("settings.hideVariantPicker","Hide theme variant picker")}
-      ${chk("settings.hideUnavailable","Hide unavailable variant options")}
-      ${chk("settings.noSync","Don't update other products when a variant is selected")}
-      <div class="btngrid"><button class="btn" data-demo="Add swatches">🎨 Add swatches</button><button class="btn" data-demo="Set default variants">⚙ Set default variants</button></div></div>
+      <div style="font-size:12px;color:#616161;margin:4px 0 8px">Si el producto tiene variantes, la clienta elige la de cada pieza dentro del paquete.</div>
+      ${inp("mixLabel","Texto encima de las variantes"+(window.__opcion?" (vacío = "+esc(window.__opcion)+")":""))}</div>
     <div class="sect"><b>Pricing</b>
       ${chk("settings.perItem","Show prices per item")}
-      ${chk("settings.compareAt","Use product compare-at price","El precio tachado sale del compare-at del producto ($1,050 por pieza)")}
+      ${chk("settings.compareAt","Use product compare-at price","Encendido: el tachado usa el precio de comparación de la variante. Apagado: el precio normal × piezas")}
       ${chk("settings.noDecimals","Show prices without decimals")}
-      ${chk("settings.rounding","Price rounding")}
-      ${chk("settings.updateThemePrice","Update theme product price")}
-      ${chk("settings.totalInAtc","Show total price in the add to cart button","Se ve en Store preview (demo)")}</div>
-    <div class="sect"><b>Cart</b>${chk("settings.skipCart","Skip cart and go to checkout directly")}</div>
-    <div class="rowline">Low stock alert <button class="switch ${st.lowStock?"on":""}" data-flag="settings.lowStock" aria-label="Low stock alert"></button></div>`;
+</div>`;
 
   const S=s.style, C=S.colors;
   const layIcons = {
@@ -1015,12 +1003,9 @@ function renderEditor(){
           </div>
           <div class="grid2">${inp(`bars.${i}.title`,"Title",{tok:"bar"})}${inp(`bars.${i}.subtitle`,"Subtitle",{tok:"bar"})}</div>
           <div class="grid2">${inp(`bars.${i}.label`,"Label",{tok:"bar"})}<div></div></div>
-          ${chk(`bars.${i}.qtySelector`,"Show quantity selector")}
           <label class="chk"><input type="checkbox" data-preselect="${i}" ${s.preselected===i?"checked":""}> Selected by default</label>
           <div class="btngrid">
-            <button class="btn" data-demo="Edit image">🖼 Edit image</button><button class="btn" data-demo="Featured image">🏷 Featured image</button>
-            <button class="btn" data-demo="Add upsell">➚ Add upsell</button><button class="btn" data-demo="Add gift">🎁 Add gift ▾</button>
-            <button class="btn" data-demo="Add personalisation">✎ Add personalisation</button><button class="btn" data-demo="Add highlights">☰ Add highlights</button>
+            <button class="btn" data-barimg="${i}">🖼 Edit image</button>${b.img?`<img src="${b.img}" style="width:34px;height:34px;border-radius:6px;object-fit:cover" alt="">`:'<small style="align-self:center;color:#616161">Foto del producto × piezas</small>'}
           </div>
           <div class="rowline">Show as Sold out <button class="switch ${b.soldOut?"on":""}" data-flag="bars.${i}.soldOut" aria-label="Show as sold out"></button></div>
         </div>
@@ -1068,7 +1053,7 @@ function renderEditor(){
     bars +
     acc("badges","badge","Badges",badges,"badges") +
     acc("volume","volume","Volume discount with other products",soon,"volume") +
-    acc("timer","clock","Countdown timer",timer,"timer") +
+    acc("timer","clock","Countdown timer",soon,"timer") +
     acc("scratch","scratch","Scratch-off",soon,"scratch") +
     acc("subs","subs","Subscriptions",soon,"subs") +
     acc("checkbox","check","Checkbox upsells",soon,"checkbox") +
@@ -1222,7 +1207,7 @@ $("drawer").addEventListener("click",e=>{ if(e.target.id==="drawer") e.currentTa
 /* INIT */
 renderKpis(); renderDeals(); renderMetrics(); renderATables();
 </script>
-<script src="onnexa-shopify.js?v=mx0z57ay"></script>
-<script src="onnexa-app.js?v=mx0z57ay"></script>
+<script src="onnexa-shopify.js?v=mx0ze2tg"></script>
+<script src="onnexa-app.js?v=mx0ze2tg"></script>
 </body>
 </html>
