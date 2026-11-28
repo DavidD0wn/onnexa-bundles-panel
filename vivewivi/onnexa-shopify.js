@@ -112,6 +112,8 @@
       var bd = state.on.badges && state.badges.filter(function (x) { return x.bar === i; })[0];
       var out = { qty: b.qty, price: ctx.priceOf(b), title: b.title, subtitle: b.subtitle, label: b.label, image: b.img };
       var vid = ctx.variantOf(b.qty); if (vid) out.variantId = vid;
+      // piezas con precios distintos: el bloque suma las piezas que elige la clienta y resta esto (monto fijo o %)
+      if (ctx.porPiezas) { if (b.priceType === 'percent') out.pct = Number(b.value) || 0; else out.off = b.priceType === 'amount' ? Number(b.value) || 0 : 0; }
       if (bd && bd.text) out.badge = bd.text;
       return out;
     });
@@ -144,7 +146,9 @@
     state.blockTitle = cfg.title || state.blockTitle;
     state.preselected = cfg.preselected != null ? cfg.preselected : state.preselected;
     state.bars = cfg.bars.map(function (b) {
-      return { qty: b.qty, priceType: 'fixed', value: b.price, title: b.title, subtitle: b.subtitle, label: b.label, qtySelector: false, soldOut: false, img: b.image };
+      // ofertas por piezas: se abren como "Amount off" / "Percentage off" (así se ven y se editan en el panel)
+      var tipo = b.pct != null ? ['percent', b.pct] : b.off != null ? (b.off ? ['amount', b.off] : ['default', 0]) : ['fixed', b.price];
+      return { qty: b.qty, priceType: tipo[0], value: tipo[1], title: b.title, subtitle: b.subtitle, label: b.label, qtySelector: false, soldOut: false, img: b.image };
     });
     var badges = [];
     cfg.bars.forEach(function (b, i) { if (b.badge) badges.push({ bar: i, style: 'simple', text: b.badge, size: 12, color: (cfg.style && cfg.style.colors.badgeText) || '#ffffff', bg: (cfg.style && cfg.style.colors.badgeBg) || '#c9a08f' }); });
@@ -183,24 +187,27 @@
 
   ONB.publish = function (productId, state, log) {
     log = log || function () {};
-    var p, cfgOld = {}, base, unitPrice, unitCompare;
+    var p, cfgOld = {}, base, unitPrice, unitCompare, porPiezas = false;
     return ONB.getProduct(productId).then(function (prod) {
       p = prod;
       try { cfgOld = JSON.parse((p.metafield || {}).value || '{}'); } catch (e) {}
       var opts = p.options.map(function (o) { return o.name; });
       if (opts.length === 1 && opts[0] === OPT) return quitarVariantesPack(p, log).then(function (pp) { p = pp; });
-      // con modelos (Oso/Conejo…): el pack cuenta piezas de CUALQUIER modelo, así que todos deben costar lo mismo
+      // con modelos (Oso/Conejo…): el pack cuenta piezas de CUALQUIER modelo. Si cuestan distinto (51/81/123 piezas),
+      // cada pieza se elige en la caja y el paquete solo puede restar un monto fijo o un % (un "precio total" no cuadra)
       var precios = p.variants.nodes.map(function (v) { return Number(v.price); });
-      if (precios.some(function (x) { return x !== precios[0]; }))
-        throw new Error('"' + p.title + '": sus variantes (' + opts.join(', ') + ') tienen precios distintos. Para los paquetes todas deben costar lo mismo.');
+      porPiezas = precios.some(function (x) { return x !== precios[0]; });
+      var malas = porPiezas ? state.bars.filter(function (b) { return b.qty > 1 && b.priceType === 'fixed'; }) : [];
+      if (malas.length) throw new Error('"' + p.title + '" tiene piezas de precios distintos (' + p.variants.nodes.map(function (v) { return v.title + ' $' + Number(v.price); }).join(', ') +
+        '). En ' + malas.map(function (b) { return b.title || b.qty + ' piezas'; }).join(' y ') + ' elige Price → "Amount off" (descuento en $) o "Percentage off" (descuento en %), no "Fixed price".');
     }).then(function () {
       var multi = p.variants.nodes.length > 1;
       base = p.variants.nodes[0];
       unitPrice = Number(base.price); unitCompare = Number(base.compareAtPrice || base.price);
       var priceOf = function (b) { return b.priceType === 'fixed' ? Number(b.value) : b.priceType === 'percent' ? Math.round(unitPrice * b.qty * (1 - b.value / 100)) : b.priceType === 'amount' ? Math.max(0, unitPrice * b.qty - b.value) : unitPrice * b.qty; };
-      return sincronizarDescuentos(p, state, base, unitPrice, priceOf, cfgOld.discounts || {}, log, multi).then(function (discounts) {
+      return sincronizarDescuentos(p, state, base, unitPrice, priceOf, cfgOld.discounts || {}, log, multi, porPiezas).then(function (discounts) {
         var cfg = ONB.configFromState(state, {
-          dealId: cfgOld.dealId || p.handle, unitCompare: unitCompare, discounts: discounts,
+          dealId: cfgOld.dealId || p.handle, unitCompare: unitCompare, discounts: discounts, porPiezas: porPiezas,
           // con modelos, el bloque agrega el modelo que la clienta eligió en la página: no se fija ninguno
           priceOf: priceOf, variantOf: function () { return multi ? null : num(base.id); }
         });
@@ -242,7 +249,7 @@
   // Descuentos automáticos de la oferta (se recrean en cada publicación):
   //  · precio del pack: un descuento por cantidad mínima con el monto total del pack (no por unidad).
   //  · regalos: ver regalarGratis.
-  function sincronizarDescuentos(p, state, base, unitPrice, priceOf, viejos, log, multi) {
+  function sincronizarDescuentos(p, state, base, unitPrice, priceOf, viejos, log, multi, porPiezas) {
     var nuevos = {}, paso = Promise.resolve();
     var regalos = state.on.gifts ? state.gifts.items.filter(function (g) { return g.type === 'product' && g.variant; }) : [];
     var nombre = (state.name || p.title).slice(0, 60);
@@ -259,14 +266,17 @@
       // eligió y el título del pedido corresponde a ese pack. Por unidad, Reedle Shot no podía ganar
       // nunca con 3 ($199.33/pieza contra $199.50 del pack de 2) y las unidades de más se descontaban.
       var extra = Math.round((unitPrice * b.qty - priceOf(b)) * 100) / 100; // descuento total del pack
-      if (b.qty > 1 && extra > 0) {
+      // por piezas con %: el % se aplica sobre las piezas que se elijan (un monto fijo no daría el mismo %)
+      var pct = porPiezas && b.priceType === 'percent' ? Number(b.value) || 0 : null;
+      var valor = pct != null ? { percentage: pct / 100 } : { discountAmount: { amount: extra.toFixed(2), appliesOnEachItem: false } };
+      if (b.qty > 1 && (pct != null ? pct > 0 : extra > 0)) {
         paso = paso.then(function () {
-          log('Precio del pack de ' + b.qty + ' (−$' + extra + ' en total desde ' + b.qty + ' piezas)…');
+          log('Precio del pack de ' + b.qty + ' (' + (pct != null ? '−' + pct + '%' : '−$' + extra + ' en total') + ' desde ' + b.qty + ' piezas)…');
           return q('mutation($d: DiscountAutomaticBasicInput!) { discountAutomaticBasicCreate(automaticBasicDiscount: $d) { automaticDiscountNode { id } userErrors { field message } } }', { d: {
             title: 'Onnexa · ' + nombre + ' · pack de ' + b.qty, startsAt: new Date().toISOString(),
             combinesWith: { orderDiscounts: true, productDiscounts: true, shippingDiscounts: true },
             minimumRequirement: { quantity: { greaterThanOrEqualToQuantity: String(b.qty) } },
-            customerGets: { value: { discountAmount: { amount: extra.toFixed(2), appliesOnEachItem: false } }, items: { products: multi ? { productsToAdd: [p.id] } : { productVariantsToAdd: [base.id] } } }
+            customerGets: { value: valor, items: { products: multi ? { productsToAdd: [p.id] } : { productVariantsToAdd: [base.id] } } }
           } }).then(function (d) { errs(d.discountAutomaticBasicCreate); nuevos['pack' + b.qty] = d.discountAutomaticBasicCreate.automaticDiscountNode.id; });
         });
       } else if (b.qty > 1) log('Pack de ' + b.qty + ': sin descuento (no es más barato por unidad que la unidad suelta).');

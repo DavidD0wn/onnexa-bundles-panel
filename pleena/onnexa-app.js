@@ -15,6 +15,10 @@
 
   var actual = null;                                  // producto abierto en el editor
   var plantilla = JSON.parse(JSON.stringify(state));  // estado de la maqueta = plantilla para ofertas nuevas
+  // sin los regalos de ejemplo de la maqueta (guías y camión de PLEENA): una oferta guardada sin regalos los heredaba
+  // y al publicarla metía productos de Pleena en Vive Wivi. Los regalos se eligen de la tienda con "Cambiar producto".
+  plantilla.gifts.items = []; plantilla.on.gifts = false;
+  Object.keys(state).forEach(function (k) { delete state[k]; }); Object.assign(state, JSON.parse(JSON.stringify(plantilla)));
   var fecha = function (iso) { return new Date(iso).toLocaleDateString('es-MX', { day: 'numeric', month: 'short', year: 'numeric' }); };
   var corto = function (t) { return t.length > 32 ? t.slice(0, 31) + '…' : t; };
 
@@ -37,6 +41,7 @@
     }).catch(function (e) { toast('No pude leer las ofertas: ' + e.message); });
   }
 
+  var distintos = function (product) { var ps = product.variants.nodes.map(function (v) { return Number(v.price); }); return ps.some(function (x) { return x !== ps[0]; }); };
   function abrir(product, cfg) {
     actual = product;
     var v1 = product.variants.nodes[0];
@@ -61,6 +66,8 @@
       state.bars.forEach(function (b, i) {
         b.img = img; b.title = 'Compra ' + b.qty; b.label = '';
         b.value = Math.round(UNIT_PRICE * b.qty * [1, .9, .85][Math.min(i, 2)]); // 1 pieza a precio normal, 10 % y 15 % de ahorro
+        // piezas de precios distintos: el paquete resta un monto (la clienta elige cada pieza en la caja)
+        if (distintos(product) && b.qty > 1) { b.priceType = 'amount'; b.value = Math.round(UNIT_PRICE * b.qty * [0, .1, .15][Math.min(i, 2)]); }
       });
       state.gifts.items = []; state.on.gifts = false;
       Object.assign(state.gifts, { subtitle: '', hideLocked: false, lockedLabels: true, lockedImage: true, inCompare: false });
@@ -134,7 +141,8 @@
     if (!actual) { toast('Abre o crea una oferta primero'); return; }
     // Publish ya no crea variantes: guarda la caja de ofertas y rehace los descuentos de los paquetes
     var aviso = '¿Publicar la oferta de "' + actual.title + '"?\n\nSe actualizan la caja de ofertas y los descuentos de los paquetes' +
-      (actual.variants.nodes.length > 1 ? ' (valen para cualquier modelo)' : '') + '. El producto y sus variantes no se tocan.';
+      (actual.variants.nodes.length > 1 ? ' (valen para cualquier modelo)' : '') + '. El producto y sus variantes no se tocan.' +
+      (distintos(actual) ? '\n\nSus piezas cuestan distinto: en la tienda la clienta elige las piezas de cada paquete y se le resta el descuento de ese paquete ("Amount off" o "Percentage off").' : '');
     if (!window.confirm(aviso)) return;
     // Visibility → Markets: guarda los países del mercado elegido (All markets = en todos)
     var mk = (window.__mercados || []).filter(function (m) { return m.nombre === state.market; })[0];
