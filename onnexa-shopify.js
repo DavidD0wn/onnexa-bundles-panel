@@ -114,6 +114,9 @@
       var vid = ctx.variantOf(b.qty); if (vid) out.variantId = vid;
       // piezas con precios distintos: el bloque suma las piezas que elige la clienta y resta esto (monto fijo o %)
       if (ctx.porPiezas) { if (b.priceType === 'percent') out.pct = Number(b.value) || 0; else out.off = b.priceType === 'amount' ? Number(b.value) || 0 : 0; }
+      // siempre: cuánto descuenta el paquete (= el descuento automático que se crea). Con esto la caja de la tienda
+      // calcula como el carrito aunque después cambie el precio del producto o se venda en otro país.
+      else if (ctx.unitPrice) out.off = b.qty > 1 ? Math.max(0, Math.round((ctx.unitPrice * b.qty - out.price) * 100) / 100) : 0;
       if (bd && bd.text) out.badge = bd.text;
       if (b.soldOut) out.soldOut = true;
       return out;
@@ -149,7 +152,10 @@
   }
   ONB.fechas = fechas;
   // vuelve a llenar el editor con una oferta guardada (lo que no viene se queda como estaba)
-  ONB.applyConfig = function (state, cfg) {
+  // product (opcional): con piezas de un solo precio, los paquetes se abren como "Fixed price" (el total que ve la clienta)
+  ONB.applyConfig = function (state, cfg, product) {
+    var ps = product ? product.variants.nodes.map(function (v) { return Number(v.price); }) : null;
+    var unPrecio = ps && ps.every(function (x) { return x === ps[0]; });
     if (!cfg || !cfg.bars) return state;
     state.name = cfg.name || state.name;
     state.market = cfg.market || 'All markets'; state.paises = cfg.paises || null;
@@ -162,7 +168,7 @@
     state.settings.hasEnd = !!cfg.end; if (cfg.end) state.settings.endDate = mx(cfg.end)[0];
     state.bars = cfg.bars.map(function (b) {
       // ofertas por piezas: se abren como "Amount off" / "Percentage off" (así se ven y se editan en el panel)
-      var tipo = b.pct != null ? ['percent', b.pct] : b.off != null ? (b.off ? ['amount', b.off] : ['default', 0]) : ['fixed', b.price];
+      var tipo = b.pct != null ? ['percent', b.pct] : b.off != null && !unPrecio ? (b.off ? ['amount', b.off] : ['default', 0]) : ['fixed', b.price];
       return { qty: b.qty, priceType: tipo[0], value: tipo[1], title: b.title, subtitle: b.subtitle, label: b.label, qtySelector: false, soldOut: !!b.soldOut, img: b.image };
     });
     var badges = [];
@@ -222,7 +228,7 @@
       var priceOf = function (b) { return b.priceType === 'fixed' ? Number(b.value) : b.priceType === 'percent' ? Math.round(unitPrice * b.qty * (1 - b.value / 100)) : b.priceType === 'amount' ? Math.max(0, unitPrice * b.qty - b.value) : unitPrice * b.qty; };
       return sincronizarDescuentos(p, state, base, unitPrice, priceOf, cfgOld.discounts || {}, log, multi, porPiezas).then(function (discounts) {
         var cfg = ONB.configFromState(state, {
-          dealId: cfgOld.dealId || p.handle, unitCompare: unitCompare, discounts: discounts, porPiezas: porPiezas,
+          dealId: cfgOld.dealId || p.handle, unitCompare: unitCompare, unitPrice: unitPrice, discounts: discounts, porPiezas: porPiezas,
           // con modelos, el bloque agrega el modelo que la clienta eligió en la página: no se fija ninguno
           priceOf: priceOf, variantOf: function () { return multi ? null : num(base.id); }
         });

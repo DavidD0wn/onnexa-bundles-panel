@@ -64,7 +64,7 @@
     Object.keys(state).forEach(function (k) { delete state[k]; });
     Object.assign(state, nuevo);
     state.mixLabel = '';
-    if (cfg && cfg.bars) ONB.applyConfig(state, cfg);
+    if (cfg && cfg.bars) ONB.applyConfig(state, cfg, product);
     else {
       // oferta nueva: nada del Reedle Shot de la maqueta (fotos, precios ni regalos de Pleena, que en otras tiendas no existen)
       state.name = 'Oferta · ' + product.title.slice(0, 40);
