@@ -9,8 +9,16 @@
   // dentro del admin: Direct API access de App Bridge; en local: proxy del dev-server
   ONB.gql = function (query, variables) {
     var url = window.shopify ? 'shopify:admin/api/' + API + '/graphql.json' : '/__gql';
-    return fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query: query, variables: variables }) })
-      .then(function (r) { return r.json(); });
+    var pide = fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query: query, variables: variables }) })
+      .then(function (r) { if (!r.ok) throw new Error('Shopify respondió ' + r.status); return r.json(); });
+    // sin límite, una petición colgada dejaba "Cargando pedidos…" para siempre
+    var espera = new Promise(function (_, no) { setTimeout(function () { no(new Error('la tienda no respondió en 30 s')); }, 30000); });
+    return Promise.race([pide, espera]);
+  };
+  // error que se queda en pantalla (el toast se borraba y quedaban los datos de ejemplo)
+  ONB.fallo = function (donde, msg) {
+    var nota = document.getElementById('mockNote');
+    if (nota) nota.innerHTML = '⚠️ <div><b>No pude leer ' + donde + ' de la tienda:</b> ' + String(msg).replace(/</g, '&lt;') + '. Cierra y vuelve a abrir la app; si sigue, manda captura de este aviso.</div>';
   };
 
   var actual = null;                                  // producto abierto en el editor
@@ -38,7 +46,7 @@
         });
       });
       renderDeals(); if (typeof renderKpis === 'function') renderKpis();
-    }).catch(function (e) { toast('No pude leer las ofertas: ' + e.message); });
+    }).catch(function (e) { ONB.fallo('las ofertas', e.message); });
   }
 
   var distintos = function (product) { var ps = product.variants.nodes.map(function (v) { return Number(v.price); }); return ps.some(function (x) { return x !== ps[0]; }); };
@@ -555,9 +563,13 @@
     });
   };
 
+  deals.length = 0; renderDeals();
   ONB.loadOrders(60).then(function (o) {
     pedidos = o; calcularResumen(); renderKpis(); metricasOfertas(); renderDeals(); renderPaquetes();
-  }).catch(function (e) { toast('No pude leer los pedidos: ' + e.message); });
+  }).catch(function (e) {
+    ONB.fallo('los pedidos', e.message);
+    document.getElementById('kpis').innerHTML = '<p style="color:var(--muted)">No se pudieron leer los pedidos.</p>';
+  });
   renderPaquetes();
   renderKpis();
 
