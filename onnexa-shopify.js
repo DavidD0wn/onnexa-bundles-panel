@@ -116,7 +116,7 @@
       if (ctx.porPiezas) { if (b.priceType === 'percent') out.pct = Number(b.value) || 0; else out.off = b.priceType === 'amount' ? Number(b.value) || 0 : 0; }
       // siempre: cuánto descuenta el paquete (= el descuento automático que se crea). Con esto la caja de la tienda
       // calcula como el carrito aunque después cambie el precio del producto o se venda en otro país.
-      else if (ctx.unitPrice) out.off = b.qty > 1 ? Math.max(0, Math.round((ctx.unitPrice * b.qty - out.price) * 100) / 100) : 0;
+      else if (ctx.unitPrice) out.off = Math.max(0, Math.round((ctx.unitPrice * b.qty - out.price) * 100) / 100); // 1 pieza también puede llevar descuento (como Kaching)
       if (bd && bd.text) out.badge = bd.text;
       if (b.soldOut) out.soldOut = true;
       return out;
@@ -292,7 +292,7 @@
       // por piezas con %: el % se aplica sobre las piezas que se elijan (un monto fijo no daría el mismo %)
       var pct = porPiezas && b.priceType === 'percent' ? Number(b.value) || 0 : null;
       var valor = pct != null ? { percentage: pct / 100 } : { discountAmount: { amount: extra.toFixed(2), appliesOnEachItem: false } };
-      if (b.qty > 1 && (pct != null ? pct > 0 : extra > 0)) {
+      if (pct != null ? pct > 0 : extra > 0) { // también 1 pieza más barata que el precio del producto (Kaching lo permite)
         paso = paso.then(function () {
           log('Precio del pack de ' + b.qty + ' (' + (pct != null ? '−' + pct + '%' : '−$' + extra + ' en total') + ' desde ' + b.qty + ' piezas)…');
           return q('mutation($d: DiscountAutomaticBasicInput!) { discountAutomaticBasicCreate(automaticBasicDiscount: $d) { automaticDiscountNode { id } userErrors { field message } } }', { d: {
