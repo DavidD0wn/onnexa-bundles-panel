@@ -275,7 +275,7 @@
     var regalos = state.on.gifts ? state.gifts.items.filter(function (g) { return g.type === 'product' && g.variant; }) : [];
     var nombre = (state.name || p.title).slice(0, 60);
     // Discount name del panel = lo que la clienta ve en carrito y checkout: "<nombre> · <título de la barra>"
-    var titulo = function (b) { return state.discountName ? state.discountName + ' · ' + (b.title || 'pack de ' + b.qty) : 'Pack de ' + b.qty; }; // la clienta ve este nombre en carrito y pago: nunca 'Onnexa' (3-dic)
+    var titulo = function (b) { return state.discountName ? state.discountName + ' · ' + (b.title || 'pack de ' + b.qty) : 'Pack de ' + b.qty + ' · ' + p.title.slice(0, 60); }; // la clienta ve este nombre en carrito y pago: nunca 'Onnexa'; con el producto porque Shopify exige nombres únicos (3-dic)
     Object.keys(viejos).forEach(function (k) {
       paso = paso.then(function () {
         return q('mutation($id: ID!) { discountAutomaticDelete(id: $id) { userErrors { field message } } }', { id: viejos[k] })
