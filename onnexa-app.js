@@ -805,6 +805,8 @@
     document.querySelectorAll('#dealRows [data-sel], #selAll').forEach(function (x) { x.style.display = 'none'; });
     $('bulkbar').classList.add('hide');
   };
+  // una imagen que no carga (regalo sin foto guardada) deja su recuadro vacío en vez del icono de imagen rota
+  document.addEventListener('error', function (e) { if (e.target && e.target.tagName === 'IMG') e.target.style.visibility = 'hidden'; }, true);
   // con el menú abierto, mover la página o la tabla lo cierra (está fijo a la pantalla)
   window.addEventListener('scroll', function (e) { if (menuFor !== null && !(e.target.closest && e.target.closest('.menu'))) { menuFor = null; renderDeals(); } }, true);
 
