@@ -147,6 +147,7 @@
   };
   // Active dates (hora de México, GMT-6 como dice el panel) → ISO; sin fecha de fin = sin fin
   function fechas(state) {
+    if (state._fechas) return state._fechas;
     var st = state.settings || {}, iso = function (d, t) { var x = new Date(d + 'T' + (t || '00:00') + ':00-06:00'); return isNaN(x) ? undefined : x.toISOString(); };
     return { start: st.startDate ? iso(st.startDate, st.startTime) : undefined, end: st.hasEnd && st.endDate ? iso(st.endDate, '23:59') : undefined };
   }
@@ -205,14 +206,19 @@
   // para todas las visitantes. B puede quitar o reordenar packs y cambiar todo lo demás. pl-bundle.js hace esta
   // misma mezcla en la tienda: si cambias una, cambia la otra.
   ONB.AB_PACK = ['price', 'off', 'pct', 'variantId', 'compareAt'];
+  // Excepción: un pack de B de 2+ piezas con código (code) puede traer su propio descuento (off o pct), siempre MAYOR que el de A.
+  // Lo cobra un código de descuento que la tienda pone en el carrito de quien ve B (Shopify aplica el mejor descuento).
+  ONB.AB_PRECIO = ['price', 'off', 'pct'];
   ONB.AB_B = ['title', 'preselected', 'gifts', 'style', 'perItem', 'noCompare', 'mixLabel'];
-  ONB.varianteAB = function (A, B) {
+  ONB.varianteAB = function (A, B, sinCodigo) {
     var c = JSON.parse(JSON.stringify(A || {})); if (!B || !B.bars) return c;
     var porQty = {}; (c.bars || []).forEach(function (b) { porQty[b.qty] = b; });
     var bars = B.bars.map(function (b) {
       var a = porQty[b.qty]; if (!a) return null;
       var n = JSON.parse(JSON.stringify(b));
-      ONB.AB_PACK.forEach(function (k) { if (a[k] != null) n[k] = a[k]; else delete n[k]; });
+      var propio = b.qty > 1 && !!(b.code || sinCodigo) && (b.off != null || b.pct != null);
+      ONB.AB_PACK.forEach(function (k) { if (propio && ONB.AB_PRECIO.indexOf(k) >= 0) return; if (a[k] != null) n[k] = a[k]; else delete n[k]; });
+      if (!propio) { delete n.code; delete n.codeId; }
       return n;
     }).filter(Boolean);
     if (!bars.length) return c;
@@ -229,6 +235,55 @@
     return c;
   };
   ONB.regalarGratis = function (regalos) { return regalarGratis(regalos); };
+  // Delete del menú: quita la oferta del producto. Primero deja respaldo en onnexa.bundle_anterior, luego borra la caja
+  // (onnexa.bundle) y al final sus descuentos por cantidad. El producto, sus variantes y los regalos no se tocan.
+  ONB.borrarOferta = function (productId, cfg) {
+    var id = gid('Product', productId);
+    return q('mutation($m: [MetafieldsSetInput!]!) { metafieldsSet(metafields: $m) { userErrors { field message } } }',
+      { m: [{ ownerId: id, namespace: NS, key: 'bundle_anterior', type: 'json', value: JSON.stringify({ guardado: new Date().toISOString(), borrada: true, config: cfg }) }] })
+      .then(function (d) { errs(d.metafieldsSet); return q('mutation($m: [MetafieldIdentifierInput!]!) { metafieldsDelete(metafields: $m) { userErrors { field message } } }', { m: [{ ownerId: id, namespace: NS, key: KEY }] }); })
+      .then(function (d) { errs(d.metafieldsDelete); return Promise.all(Object.keys(cfg.discounts || {}).map(function (k) {
+        return q('mutation($id: ID!) { discountAutomaticDelete(id: $id) { userErrors { field message } } }', { id: cfg.discounts[k] }).catch(function () { /* ya no existía */ });
+      })); });
+  };
+  ONB.priceOf = function (unitPrice) {
+    return function (b) { return b.priceType === 'fixed' ? Number(b.value) : b.priceType === 'percent' ? Math.round(unitPrice * b.qty * (1 - b.value / 100)) : b.priceType === 'amount' ? Math.max(0, unitPrice * b.qty - b.value) : unitPrice * b.qty; };
+  };
+  // precios del producto como los usa Publish: unidad = 1ª variante; porPiezas = variantes de precios distintos
+  ONB.preciosDe = function (p) {
+    var ps = p.variants.nodes.map(function (v) { return Number(v.price); });
+    return { unitPrice: ps[0], porPiezas: ps.some(function (x) { return x !== ps[0]; }), priceOf: ONB.priceOf(ps[0]) };
+  };
+  // Variante B con precio propio: un código de descuento por pack, con el mismo alcance y forma que el automático de la oferta.
+  // Devuelve los packs con code/codeId. La clienta ve el código en carrito y pago: por eso se llama PACK2-XXXXXX.
+  ONB.codigosAB = function (p, bars) {
+    var multi = p.variants.nodes.length > 1, base = p.variants.nodes[0], paso = Promise.resolve(), hechos = [];
+    var out = bars.map(function (b) { var n = Object.assign({}, b); delete n.code; delete n.codeId; return n; });
+    out.forEach(function (b) {
+      if (!(b.qty > 1 && (b.off != null || b.pct != null))) return;
+      paso = paso.then(function () {
+        var code = 'PACK' + b.qty + '-' + Math.random().toString(36).slice(2, 8).toUpperCase();
+        return q('mutation($d: DiscountCodeBasicInput!) { discountCodeBasicCreate(basicCodeDiscount: $d) { codeDiscountNode { id } userErrors { field message } } }', { d: {
+          title: 'Prueba A/B · pack de ' + b.qty + ' · ' + p.title.slice(0, 60), code: code, startsAt: new Date().toISOString(), customerSelection: { all: true },
+          combinesWith: { orderDiscounts: true, productDiscounts: true, shippingDiscounts: true },
+          minimumRequirement: { quantity: { greaterThanOrEqualToQuantity: String(b.qty) } },
+          customerGets: { value: b.pct != null ? { percentage: b.pct / 100 } : { discountAmount: { amount: Number(b.off).toFixed(2), appliesOnEachItem: false } },
+            items: { products: multi ? { productsToAdd: [p.id] } : { productVariantsToAdd: [base.id] } } }
+        } }).then(function (d) { errs(d.discountCodeBasicCreate); b.code = code; b.codeId = d.discountCodeBasicCreate.codeDiscountNode.id; hechos.push(b.codeId); });
+      });
+    });
+    return paso.then(function () { return out; }, function (e) { return ONB.borrarCodigos(hechos).then(function () { throw e; }); });
+  };
+  ONB.borrarCodigos = function (ids) {
+    return Promise.all((ids || []).map(function (id) { return q('mutation($id: ID!) { discountCodeDelete(id: $id) { userErrors { message } } }', { id: id }).catch(function () { /* ya no existía */ }); }));
+  };
+  // Gana una B con precio propio: los descuentos automáticos de la oferta se rehacen con sus precios (igual que un Publish).
+  ONB.descuentosDe = function (p, cfg, log) {
+    var pr = ONB.preciosDe(p);
+    var state = { name: cfg.name, discountName: cfg.discountName, on: { gifts: false }, gifts: { items: [] }, _fechas: { start: cfg.start, end: cfg.end },
+      bars: cfg.bars.map(function (b) { return { qty: b.qty, title: b.title, priceType: b.pct != null ? 'percent' : 'amount', value: b.pct != null ? b.pct : b.off != null ? b.off : pr.unitPrice * b.qty - b.price }; }) };
+    return sincronizarDescuentos(p, state, p.variants.nodes[0], pr.unitPrice, pr.priceOf, cfg.discounts || {}, log || function () {}, p.variants.nodes.length > 1, pr.porPiezas);
+  };
   // Ganadora B: pasa a ser la oferta (precios, piezas y variante no cambian; no hay que tocar descuentos).
   // anterior (opcional): la oferta que se reemplaza; queda de respaldo en onnexa.bundle_anterior (la tienda no lo lee)
   ONB.guardarConfig = function (productId, cfg, anterior) {
@@ -256,7 +311,7 @@
       var multi = p.variants.nodes.length > 1;
       base = p.variants.nodes[0];
       unitPrice = Number(base.price); unitCompare = Number(base.compareAtPrice || base.price);
-      var priceOf = function (b) { return b.priceType === 'fixed' ? Number(b.value) : b.priceType === 'percent' ? Math.round(unitPrice * b.qty * (1 - b.value / 100)) : b.priceType === 'amount' ? Math.max(0, unitPrice * b.qty - b.value) : unitPrice * b.qty; };
+      var priceOf = ONB.priceOf(unitPrice);
       return sincronizarDescuentos(p, state, base, unitPrice, priceOf, cfgOld.discounts || {}, log, multi, porPiezas).then(function (discounts) {
         var cfg = ONB.configFromState(state, {
           dealId: cfgOld.dealId || p.handle, unitCompare: unitCompare, unitPrice: unitPrice, discounts: discounts, porPiezas: porPiezas,

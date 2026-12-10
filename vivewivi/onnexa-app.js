@@ -371,7 +371,7 @@
       [7, 14, 30].map(function (n) { return '<button data-d="' + n + '"' + (n === diasPaq ? ' class="on"' : '') + '>' + n + ' días</button>'; }).join('') + '</div></div>' +
       '<p style="color:var(--muted);margin:6px 0 4px">Pedidos reales de Shopify, sin cancelados. El paquete es cuántas unidades del producto llevó la clienta; los regalos a $0, guías y protección no cuentan. Ingresos netos de descuentos.</p>' +
       (!pedidos.length ? '<p style="color:var(--muted)">Cargando pedidos…</p>' : lista.length ? lista.map(function (d) {
-        return '<div style="margin-top:16px"><b>' + esc(d._product.title) + '</b>' + tablaPaquetes(d, diasPaq, true) + listaPedidos(d, ini, ahora) + '</div>';
+        return '<div style="margin-top:16px" data-paq="' + esc(d._product.id) + '"><b>' + esc(d._product.title) + '</b>' + tablaPaquetes(d, diasPaq, true) + listaPedidos(d, ini, ahora) + '</div>';
       }).join('') : '<p style="color:var(--muted)">' + (todas.length ? 'Ninguna oferta tuvo pedidos en los últimos ' + diasPaq + ' días.' : 'Todavía no hay ofertas publicadas.') + '</p>') +
       (pedidos.length && lista.length && sin.length ? '<p style="color:var(--muted);margin-top:14px">Sin pedidos en estos ' + diasPaq + ' días: ' + sin.map(function (d) { return esc(corto(d._product.title)); }).join(' · ') + '</p>' : '');
   }
@@ -381,7 +381,7 @@
   // que se edita en el editor de siempre (v.config); la tienda la mezcla con ONB.varianteAB (precios y piezas de A).
   // Los pedidos de una variante traen en la línea _pb_ab = "<id de la prueba>:<letra>".
   var igual = function (a, b) { return JSON.stringify(a === undefined ? null : a) === JSON.stringify(b === undefined ? null : b); };
-  var cfgDe = function (d, v) { return ONB.varianteAB(d._config, v && v.config); };
+  var cfgDe = function (d, v) { return ONB.varianteAB(d._config, v && v.config, true); }; // true: en el panel el precio de B se ve aunque su código aún no exista
   // dibuja el bundle de una configuración (el mismo dibujo del editor), sin tocar lo que esté abierto en el editor
   function dibujar(el, d, cfg) {
     var guarda = JSON.parse(JSON.stringify(state)), up = UNIT_PRICE, uc = UNIT_COMPARE, v1 = d._product.variants.nodes[0];
@@ -402,7 +402,7 @@
     var vis = vs.some(function (v) { return visDe(v) != null; }) ? vs.reduce(function (a, v) { return a + (visDe(v) || 0); }, 0) : null;
     var total = tot('totalPedidos'), r = { visitors: vis, pedidos: p.pedidos, cost: d.cost, share: [1], atcRate: 0, total: total, added: tot('extra'), aov: p.pedidos ? total / p.pedidos : 0,
       cr: vis ? p.pedidos / vis * 100 : 0, rpv: vis ? total / vis : 0 };
-    var bars = ONB.varianteAB(d._config, cfg).bars || [];
+    var bars = ONB.varianteAB(d._config, cfg, true).bars || [];
     r._barras = bars.map(function (b) {
       var f = p.filas.filter(function (x) { return x.u === b.qty; })[0] || { pedidos: 0, totalPedidos: 0, extra: 0 };
       return { name: nombreBarra(b), visitors: vis, cost: d.cost, share: [1], atcRate: 0, cr: vis ? f.pedidos / vis * 100 : 0, rpv: vis ? f.totalPedidos / vis : 0,
@@ -419,13 +419,19 @@
     return z > 0 ? 1 - cola : cola;
   }
   ONB.probB = probB;
+  // ¿la variante B de esta prueba trae precio propio en algún pack?
+  var propioB = function (t) { return ((((t.variantes || [])[1] || {}).config || {}).bars || []).some(function (b) { return b.off != null || b.pct != null; }); };
+  var codigosDe = function (t) { return ((((t.variantes || [])[1] || {}).config || {}).bars || []).map(function (b) { return b.codeId; }).filter(Boolean); };
   function veredicto(d, t) {
+    if (t.borrador) return 'Ejemplo guardado, todavía no corre. "▶ Empezar prueba" lo pone en marcha; "Edit B" lo abre en el editor para ajustarlo.';
     var a = metricasAB(d, t, 'A'), b = metricasAB(d, t, 'B', t.variantes[1] && t.variantes[1].config);
     if (a.visitors == null || b.visitors == null) return 'Las visitas de cada variante se actualizan cada hora: todavía no llegan las de esta prueba.';
     var p = probB(a.visitors, a.pedidos, b.visitors, b.pedidos), dias = ((t.fin ? Date.parse(t.fin) : Date.now()) - Date.parse(t.inicio)) / 864e5;
     var falta = dias < 7 || a.pedidos < 25 || b.pedidos < 25 ? ' Aún es pronto para decidir: conviene esperar 7 días y 25 pedidos por variante (van ' + a.pedidos + ' en A y ' + b.pedidos + ' en B).' : '';
+    // con precio distinto no gana la que más convierte sino la que más deja por visita
+    var dinero = propioB(t) ? ' Ingreso por visita: A ' + mx(a.rpv) + ' · B ' + mx(b.rpv) + ' (B cobra menos: esto pesa más que la conversión).' : '';
     if (p == null) return 'Todavía no hay pedidos para comparar.' + falta;
-    return (p >= 0.5 ? 'B' : 'A') + ' convierte mejor con ' + Math.round((p >= 0.5 ? p : 1 - p) * 100) + '% de probabilidad.' + falta;
+    return (p >= 0.5 ? 'B' : 'A') + ' convierte mejor con ' + Math.round((p >= 0.5 ? p : 1 - p) * 100) + '% de probabilidad.' + dinero + falta;
   }
   var LUPA = '<svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M13 13l4.5 4.5"/></svg>';
   function renderArchivoAB() {
@@ -438,11 +444,12 @@
     pruebas.sort(function (a, b) { return Date.parse(b.t.inicio) - Date.parse(a.t.inicio); });
     $('dealRows').innerHTML = pruebas.length ? pruebas.map(function (x) {
       var t = x.t, ini = Date.parse(t.inicio), fin = t.fin ? Date.parse(t.fin) : Date.now(), dias = Math.max(1, Math.round((fin - ini) / 864e5));
-      var abierta = openRows.has(x.key) || !t.fin, m = metricasAB(x.d, t, null), pctB = 100 - (t.split || 50);
+      var abierta = openRows.has(x.key) || !t.fin || t.borrador, m = metricasAB(x.d, t, null), pctB = 100 - (t.split || 50);
       var h = '<tr><td class="cb"></td><td><button class="chevbtn ' + (abierta ? 'open' : '') + '" data-expand="' + x.key + '" aria-label="Ver variantes">›</button></td>' +
-        '<td style="white-space:nowrap"><b>' + esc(t.nombre || x.d.name) + '</b>' + (t.fin ? '' : '<span class="chip">En curso</span>') + '<span class="sub" style="display:block">' + esc(x.d.name) + '</span></td>' +
-        '<td style="white-space:nowrap">' + dias + (dias === 1 ? ' day' : ' days') + ' (' + fechaCorta(ini) + '-' + fechaCorta(fin) + ')</td>' + celdas(m) +
+        '<td style="white-space:nowrap"><b>' + esc(t.nombre || x.d.name) + '</b>' + (t.borrador ? '<span class="chip">Sin empezar</span>' : t.fin ? '' : '<span class="chip">En curso</span>') + '<span class="sub" style="display:block">' + esc(x.d.name) + '</span></td>' +
+        '<td style="white-space:nowrap">' + (t.borrador ? '—' : dias + (dias === 1 ? ' day' : ' days') + ' (' + fechaCorta(ini) + '-' + fechaCorta(fin) + ')') + '</td>' + celdas(m) +
         '<td style="white-space:nowrap">' + (!t.fin ? '<button class="btn sm" data-editarb="' + x.key + '">Edit B</button> <button class="btn sm dark" data-terminar="' + x.key + '">End A/B test</button>'
+          : t.borrador ? '<button class="btn sm" data-editarb="' + x.key + '">Edit B</button> ' + (enCurso(x.d) ? '' : '<button class="btn sm dark" data-reiniciar="' + x.key + '">▶ Empezar prueba</button> ') + '<button class="btn sm" data-borrarab="' + x.key + '">Borrar</button>'
           : !enCurso(x.d) ? '<button class="btn sm" data-reiniciar="' + x.key + '">⟲ Start over</button>' : '') + '</td></tr>';
       if (abierta) {
         (t.variantes || []).forEach(function (v, j) {
@@ -479,8 +486,8 @@
   var enCurso = function (d) { return (d._ab || []).filter(function (t) { return !t.fin; })[0]; };
   var deClave = function (k) { var m = k.match(/^ab(\d+)_(\d+)$/), d = deals[Number(m[1])]; return { d: d, t: d._ab[Number(m[2])] }; };
   function guardarPruebas(d, pruebas, aviso) {
-    return ONB.guardarAB(d._product.id, pruebas).then(function () { d._ab = pruebas; toast(aviso); renderDeals(); })
-      .catch(function (e) { toast('No se pudo guardar la prueba: ' + e.message); });
+    return ONB.guardarAB(d._product.id, pruebas).then(function () { d._ab = pruebas; toast(aviso); renderDeals(); return true; })
+      .catch(function (e) { toast('No se pudo guardar la prueba: ' + e.message); return false; });
   }
   var verArchivo = function () { dealFilter = 'archived'; document.querySelectorAll('[data-f]').forEach(function (x) { x.classList.toggle('on', x.getAttribute('data-f') === 'archived'); }); renderDeals(); };
 
@@ -490,7 +497,12 @@
   var estilo = document.createElement('style');
   estilo.textContent = '#nuevaAB .box{background:#fff}#nuevaAB table{width:100%;border-collapse:collapse;margin:12px 0}#nuevaAB td,#nuevaAB th{padding:8px 6px;border-bottom:1px solid #eee;text-align:left}#nuevaAB .num{text-align:right}' +
     '#abBarra .input{border:1px solid #8a8a8a55;border-radius:8px;padding:7px 9px;background:#fff;outline:none;min-width:0;margin-top:3px}#abBarra .input:focus{border-color:#303030;box-shadow:0 0 0 1px #303030}' +
-    '#abBarra label.hint{font-size:12px;font-weight:500;color:var(--ink)}';
+    '#abBarra label.hint{font-size:12px;font-weight:500;color:var(--ink)}' +
+    '#dealRows .menu{position:fixed;right:auto;min-width:214px;padding:6px;border-radius:12px;box-shadow:0 10px 32px rgba(0,0,0,.18),0 0 0 1px rgba(0,0,0,.06)}' +
+    '#dealRows .menu button{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:8px;font-size:13px;line-height:18px;color:#303030;cursor:pointer;white-space:nowrap}' +
+    '#dealRows .menu button svg{flex:none;color:#4a4a4a}#dealRows .menu button:hover{background:#f1f1f1}' +
+    '#dealRows .menu hr{border:0;border-top:1px solid #e3e3e3;margin:6px 4px}' +
+    '#dealRows .menu button.danger,#dealRows .menu button.danger svg{color:#d72c0d}#dealRows .menu button.danger:hover{background:#fdeeea}';
   document.head.appendChild(estilo);
   function abrirFin(clave) {
     var x = deClave(clave), t = x.t;
@@ -501,7 +513,8 @@
         '<td class="num">' + mx(m.aov) + '</td><td class="num">' + mx(m.total) + '</td><td class="num"><button class="btn sm dark" data-elegir="' + v.letra + '">Choose ' + v.letra + '</button></td></tr>';
     };
     modal.innerHTML = '<div class="box" style="max-width:780px;width:94vw;max-height:92vh;overflow:auto"><div class="row between"><h2 style="font-size:18px">End A/B test · ' + esc(t.nombre || x.d.name) + '</h2><button class="btn sm" data-x>Cancelar</button></div>' +
-      '<div class="hint">La variante que elijas queda como tu oferta para todas las clientas. La otra se guarda en "A/B test archive".</div>' +
+      '<div class="hint">La variante que elijas queda como tu oferta para todas las clientas. La otra se guarda en "A/B test archive".' +
+        (propioB(t) ? ' <b>Esta prueba cambia precios:</b> si eliges B, sus precios pasan a ser los de tu oferta (se rehacen los descuentos de los packs); con A o sin ganadora todo vuelve al precio de tu oferta.' : '') + '</div>' +
       '<table><tr><th>Variante</th><th class="num">Visitors</th><th class="num">Orders</th><th class="num">CR</th><th class="num">AOV</th><th class="num">Revenue</th><th></th></tr>' + t.variantes.map(fila).join('') + '</table>' +
       '<p class="hint" style="background:#f6f6f7;border-radius:8px;padding:8px 10px">' + esc(veredicto(x.d, t)) + '</p>' +
       '<div class="row" style="justify-content:flex-end;gap:8px;margin-top:14px"><button class="btn" data-elegir="">End without a winner</button></div></div>';
@@ -515,22 +528,70 @@
   }
   function terminar(x, letra) {
     var v = letra && x.t.variantes.filter(function (y) { return y.letra === letra; })[0];
-    var cfg = v && v.config ? cfgDe(x.d, v) : null; // B gana: su caja pasa a ser la oferta (con los precios y descuentos de A)
+    var cfg = v && v.config ? cfgDe(x.d, v) : null; // B gana: su caja pasa a ser la oferta
+    var ids = codigosDe(x.t), precio = cfg && propioB(x.t);
+    if (cfg) cfg.bars.forEach(function (b) { delete b.code; delete b.codeId; });
     var pruebas = x.d._ab.map(function (t) { return t === x.t ? Object.assign({}, t, { fin: new Date().toISOString(), ganador: letra || '' }) : t; });
-    var paso = cfg ? ONB.guardarConfig(x.d._product.id, cfg, x.d._config).then(function () { x.d._config = cfg; }) : Promise.resolve();
+    // B gana con precio propio: los descuentos automáticos de la oferta se rehacen con los precios de B
+    var paso = !cfg ? Promise.resolve() : (precio ? ONB.descuentosDe(x.d._product, cfg).then(function (ds) { cfg.discounts = ds; }) : Promise.resolve())
+      .then(function () { return ONB.guardarConfig(x.d._product.id, cfg, x.d._config); }).then(function () { x.d._config = cfg; });
     return paso.then(function () { return guardarPruebas(x.d, pruebas, letra ? 'Variante ' + letra + ' elegida: ya es tu oferta para todas' : 'Prueba terminada sin ganadora: se queda tu oferta como estaba'); })
+      .then(function (ok) { if (ok) return ONB.borrarCodigos(ids); }) // los códigos de B ya no hacen falta
       .catch(function (e) { toast('No se pudo terminar la prueba: ' + e.message); });
   }
-  // volver a correr una prueba terminada con la misma variante B
+  // empezar un ejemplo guardado, o volver a correr una prueba terminada con la misma variante B
   function reiniciar(clave) {
-    var x = deClave(clave);
+    var x = deClave(clave), vB = x.t.variantes[1];
     if (enCurso(x.d)) { toast('Esta oferta ya tiene una prueba en curso'); return; }
-    var nueva = { id: 't' + Date.now().toString(36), nombre: x.t.nombre, inicio: new Date().toISOString(), split: x.t.split || 50,
-      variantes: x.t.variantes.map(function (v) { return { letra: v.letra, nombre: v.nombre, nota: v.nota, config: v.config }; }) };
-    guardarPruebas(x.d, x.d._ab.concat(nueva), 'Prueba reiniciada con la misma variante B');
+    return ONB.codigosAB(x.d._product, vB.config.bars).then(function (bars) { // los códigos de la corrida anterior se borraron al terminarla
+      var nueva = { id: 't' + Date.now().toString(36), nombre: x.t.nombre, inicio: new Date().toISOString(), split: x.t.split || 50,
+        variantes: [x.t.variantes[0], Object.assign({}, vB, { config: Object.assign({}, vB.config, { bars: bars }) })] };
+      var lista = x.d._ab.filter(function (t) { return !(t === x.t && t.borrador); }).concat(nueva); // el ejemplo pasa a ser la prueba
+      return guardarPruebas(x.d, lista, x.t.borrador ? 'Prueba A/B en marcha: ' + (100 - nueva.split) + '% de las visitantes ve B' : 'Prueba reiniciada con la misma variante B')
+        .then(function (ok) { if (!ok) return ONB.borrarCodigos(codigosDe(nueva)); });
+    }).catch(function (e) { toast('No se pudo empezar la prueba: ' + e.message); });
+  }
+  function borrarEjemplo(clave) {
+    var x = deClave(clave);
+    if (!x.t.borrador || !window.confirm('¿Borrar el ejemplo "' + (x.t.nombre || '') + '"? Tu oferta no cambia.')) return;
+    guardarPruebas(x.d, x.d._ab.filter(function (t) { return t !== x.t; }), 'Ejemplo borrado');
+  }
+  // Analytics: la tarjeta real "Qué paquete compran tus clientas", en esta oferta
+  function verAnalytics(d) {
+    if (!d || !d._product) return;
+    go('analytics'); renderPaquetes();
+    var el = tarjeta.querySelector('[data-paq="' + d._product.id + '"]') || tarjeta;
+    el.scrollIntoView({ block: 'start' });
+    if (el === tarjeta) toast('"' + corto(d._product.title) + '" no tuvo pedidos en estos ' + diasPaq + ' días');
+  }
+  // Duplicate: la misma oferta en OTRO producto. Se abre en el editor para revisarla; nada se guarda hasta Publish.
+  function duplicar(d) {
+    if (!d || !d._product) return;
+    var elegir = window.shopify && shopify.resourcePicker
+      ? shopify.resourcePicker({ type: 'product', multiple: false }).then(function (sel) { return sel && sel[0] && sel[0].id; })
+      : Promise.resolve(window.prompt('ID del producto que recibe la copia (en local no hay selector de Shopify):'));
+    elegir.then(function (id) { if (id) return ONB.getProduct(id).then(function (p) {
+      if (p.id === d._product.id) { toast('Elige otro producto: este ya tiene esta oferta'); return; }
+      var c = JSON.parse(JSON.stringify(d._config));
+      ['dealId', 'discounts', 'thumb', 'variantId', 'start', 'end'].forEach(function (k) { delete c[k]; }); // lo que es del producto original
+      c.bars.forEach(function (b) { delete b.variantId; delete b.image; delete b.compareAt; });
+      c.name = 'Oferta · ' + p.title.slice(0, 40);
+      abrir(p, c);
+      toast(deals.some(function (x) { return x._product && x._product.id === p.id; }) ? 'Ojo: "' + corto(p.title) + '" ya tiene una oferta. Si pulsas Publish, se reemplaza por esta copia.'
+        : 'Copia lista en "' + corto(p.title) + '": revisa los precios y pulsa Publish');
+    }); }).catch(function (e) { toast('No se pudo duplicar: ' + e.message); });
+  }
+  // Delete: quita la oferta de la tienda (queda respaldo en el producto)
+  function borrarOferta(d) {
+    if (!d || !d._product) return;
+    if (enCurso(d)) { toast('Esta oferta tiene una prueba A/B en curso: termínala antes de borrarla'); return; }
+    if (!window.confirm('¿Borrar la oferta de "' + d._product.title + '"?\n\nLa caja de packs desaparece de la página del producto y se borran sus descuentos por cantidad. El producto y sus precios no se tocan.')) return;
+    toast('Borrando la oferta…');
+    ONB.borrarOferta(d._product.id, d._config).then(function () { toast('Oferta borrada'); return cargarOfertas(); })
+      .catch(function (e) { toast('No se pudo borrar: ' + e.message); });
   }
   document.getElementById('dealRows').addEventListener('click', function (e) {
-    var b = e.target.closest('[data-abprev], [data-terminar], [data-editarb], [data-reiniciar], [data-smart], [data-verab], [data-act]'); if (!b) return;
+    var b = e.target.closest('[data-abprev], [data-terminar], [data-editarb], [data-reiniciar], [data-borrarab], [data-smart], [data-verab], [data-act]'); if (!b) return;
     e.stopImmediatePropagation(); e.preventDefault();
     var fila = b.closest('tr[data-edit]'), d = b.hasAttribute('data-smart') ? deals[Number(b.getAttribute('data-smart'))] : fila && deals[Number(fila.getAttribute('data-edit'))];
     if (b.hasAttribute('data-act')) menuFor = null; // cierra el menú ⋮ de la fila
@@ -540,10 +601,14 @@
       if (enCurso(d)) { verArchivo(); return; } // ya hay una en curso: ahí están sus números, Edit B y End A/B test
       try { editarB(d, null); } catch (err) { abModo = null; pintarBarraAB(); toast('No se pudo abrir la prueba A/B: ' + err.message); }
     }
+    else if (b.getAttribute('data-act') === 'analytics') verAnalytics(d);
+    else if (b.getAttribute('data-act') === 'dup') duplicar(d);
+    else if (b.getAttribute('data-act') === 'delete') borrarOferta(d);
     else if (b.hasAttribute('data-act')) { if (d && d._product) abrir(d._product, d._config); } // Edit: abre ESTA oferta
     else if (b.hasAttribute('data-abprev')) verVariante(b);
     else if (b.hasAttribute('data-terminar')) abrirFin(b.getAttribute('data-terminar'));
     else if (b.hasAttribute('data-editarb')) { var x = deClave(b.getAttribute('data-editarb')); editarB(x.d, x.t); }
+    else if (b.hasAttribute('data-borrarab')) borrarEjemplo(b.getAttribute('data-borrarab'));
     else reiniciar(b.getAttribute('data-reiniciar'));
   }, true);
 
@@ -552,11 +617,13 @@
   var barra = document.createElement('div'); barra.id = 'abBarra';
   barra.style.cssText = 'display:none;background:#f3eeff;border:1px solid #cdbcff;border-radius:12px;padding:12px 14px;margin:0 0 12px;font-size:13px';
   var vEd = document.getElementById('v-editor'); vEd.insertBefore(barra, vEd.firstChild);
-  // lo que una variante B puede traer, tal como lo arma el editor (sin precios, descuentos ni fechas: esos son de A)
-  function bDeEstado() {
-    var c = ONB.configFromState(state, { dealId: '', unitCompare: 0, discounts: {}, priceOf: function () { return 0; }, variantOf: function () { return null; } }), o = {};
+  // lo que una variante B puede traer, tal como lo arma el editor: presentación + precio de los packs de 2+ piezas
+  // (con las mismas cuentas de Publish). Piezas, variante, fechas y mercados son de A.
+  function bDeEstado(p) {
+    var pr = ONB.preciosDe(p);
+    var c = ONB.configFromState(state, { dealId: '', unitCompare: 0, unitPrice: pr.unitPrice, porPiezas: pr.porPiezas, discounts: {}, priceOf: pr.priceOf, variantOf: function () { return null; } }), o = {};
     ONB.AB_B.forEach(function (k) { if (c[k] !== undefined) o[k] = c[k]; });
-    o.bars = c.bars.map(function (b) { var n = { qty: b.qty }; PRES.forEach(function (f) { if (b[f] !== undefined) n[f] = b[f]; }); return n; });
+    o.bars = c.bars.map(function (b) { var n = { qty: b.qty }; PRES.concat(b.qty > 1 ? ONB.AB_PRECIO : []).forEach(function (f) { if (b[f] !== undefined) n[f] = b[f]; }); return n; });
     return JSON.parse(JSON.stringify(o));
   }
   // lo que no se tocó en el editor se guarda tal cual está en la oferta: así B solo difiere en lo que se cambió a propósito
@@ -566,6 +633,9 @@
     o.bars = n.bars.map(function (b) {
       var bb = base.bars.filter(function (y) { return y.qty === b.qty; })[0], a = A.bars.filter(function (y) { return y.qty === b.qty; })[0], r = { qty: b.qty };
       PRES.forEach(function (f) { var val = bb && a && igual(bb[f], b[f]) ? a[f] : b[f]; if (val !== undefined) r[f] = val; });
+      // precio: solo si se cambió en el editor (si no, B cobra lo de A)
+      var pv = function (y) { return ONB.AB_PRECIO.map(function (k) { return y[k]; }); };
+      if (bb && !igual(pv(bb), pv(b))) ONB.AB_PRECIO.forEach(function (k) { if (b[k] != null) r[k] = b[k]; });
       return r;
     });
     // umbral de cada regalo en piezas: si no se tocaron los regalos, el de la oferta; si se editaron, el del pack elegido en el editor
@@ -577,7 +647,7 @@
   }
   // en qué se diferencia B de A, en palabras (la nota que se ve en el archivo)
   function resumenAB(A, B) {
-    var m = ONB.varianteAB(A, B), r = [], q = function (b) { return b.qty; }, nom = function (b) { return 'pack de ' + b.qty; };
+    var m = ONB.varianteAB(A, B, true), r = [], q = function (b) { return b.qty; }, nom = function (b) { return 'pack de ' + b.qty; };
     var de = function (c, qty) { return c.bars.filter(function (b) { return b.qty === qty; })[0]; };
     if ((m.title || '') !== (A.title || '')) r.push('título del bloque');
     var qa = A.bars.map(q), qm = m.bars.map(q);
@@ -585,7 +655,8 @@
     if (qm.join() !== qa.filter(function (y) { return qm.indexOf(y) >= 0; }).join()) r.push('otro orden de packs');
     if (qm[m.preselected || 0] !== qa[A.preselected || 0]) r.push('marcado el ' + nom(m.bars[m.preselected || 0]));
     m.bars.forEach(function (b) {
-      var a = de(A, b.qty), c = [];
+      var a = de(A, b.qty), c = [], pt = function (y) { return y.pct != null ? '−' + y.pct + '%' : '$' + Number(y.price).toLocaleString('en-US'); };
+      if (b.price !== a.price || (b.pct || 0) !== (a.pct || 0) || (b.off || 0) !== (a.off || 0)) c.push('precio ' + pt(b) + ' (en A ' + pt(a) + ')');
       [['title', 'título'], ['subtitle', 'subtítulo'], ['label', 'etiqueta'], ['badge', 'badge'], ['image', 'imagen'], ['soldOut', 'agotado']].forEach(function (f) { if (!igual(a[f[0]] || '', b[f[0]] || '')) c.push(f[1]); });
       if (c.length) r.push(nom(b) + ': ' + c.join(', '));
     });
@@ -598,7 +669,7 @@
   ONB.resumenAB = resumenAB; ONB.limpiaB = limpiaB;
   function pintarBarraAB() {
     barra.style.display = abModo ? '' : 'none';
-    pub.textContent = abModo ? (abModo.t ? 'Guardar variante B' : 'Empezar prueba') : 'Publish';
+    pub.textContent = abModo ? (abModo.t ? 'Guardar variante B' : 'Empezar prueba') : 'Publish'; pub.disabled = false;
     document.getElementById('draftBtn').style.display = abModo ? 'none' : '';
     var s = document.getElementById('setupAB'); if (s) s.style.display = abModo ? 'none' : '';
     if (!abModo) return;
@@ -606,43 +677,70 @@
     var nombre = t ? t.nombre : d.name.replace(/ · packs$/, '') + ' — ' + new Date().toLocaleDateString('es-MX', { day: 'numeric', month: 'short' });
     barra.innerHTML = '<div class="row between" style="gap:12px;flex-wrap:wrap;align-items:flex-start"><div style="flex:1;min-width:260px"><b>⚗ Prueba A/B · ' + esc(d.name) + ' · estás editando la variante B</b>' +
       '<div class="hint" style="margin-top:4px">B empezó como una copia de tu oferta. Cambia lo que quieras: textos, etiquetas, badges, imágenes, pack marcado, orden, quitar un pack, regalos, colores y estilo. ' +
-      'El precio y las piezas de cada pack son los de tu oferta (A): Shopify los cobra con descuentos que valen para todas las visitantes.</div></div>' +
+      '<b>Precio:</b> en los packs de 2 o más piezas B puede costar igual o menos que tu oferta (la tienda le pone sola un código de descuento a quien ve B). ' +
+      'Las piezas de cada pack y el precio de 1 pieza son los de tu oferta.</div></div>' +
       '<div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end"><label class="hint">Nombre de la prueba<br><input class="input" data-abnombre value="' + esc(nombre) + '" style="width:220px"></label>' +
       '<label class="hint">% que ve B<br><input class="input" data-abpct type="number" min="5" max="95" value="' + pctB + '" style="width:74px"></label>' +
-      '<button class="btn sm" data-abvera>Ver A</button><button class="btn sm" data-absalir>Salir sin guardar</button></div></div>';
+      '<button class="btn sm" data-abvera>Ver A</button>' + (t ? '' : '<button class="btn sm" data-abdespues title="Guarda la variante B en el archivo sin ponerla en marcha">Guardar sin empezar</button>') + '<button class="btn sm" data-absalir>Salir sin guardar</button></div></div>';
   }
   barra.addEventListener('click', function (e) {
     if (!abModo) return;
     if (e.target.closest('[data-abvera]')) { e.stopPropagation(); verCfg(e.target.closest('[data-abvera]'), 'A · tu oferta actual', abModo.d, abModo.d._config); }
+    else if (e.target.closest('[data-abdespues]')) guardarB(true);
     else if (e.target.closest('[data-absalir]')) { abModo = null; pintarBarraAB(); go('deals'); renderDeals(); }
   });
   function editarB(d, t) {
     abAbriendo = true;
     try {
       abrir(d._product, d._config); // A pasada por el editor: la referencia para saber qué se cambió
-      abModo = { d: d, t: t || null, baseA: bDeEstado() };
+      abModo = { d: d, t: t || null, baseA: bDeEstado(d._product) };
       if (t && t.variantes[1] && t.variantes[1].config) abrir(d._product, cfgDe(d, t.variantes[1]));
     } finally { abAbriendo = false; }
     pintarBarraAB(); renderEditor(); renderPreview();
   }
-  function guardarB() {
+  // despues = "Guardar sin empezar": queda en el archivo como ejemplo, sin códigos y sin que nadie la vea
+  function guardarB(despues) {
     var d = abModo.d, t = abModo.t, A = d._config, qA = A.bars.map(function (b) { return b.qty; }), qs = state.bars.map(function (b) { return Number(b.qty); });
     if (!qs.length || qs.some(function (q, i) { return qA.indexOf(q) < 0 || qs.indexOf(q) !== i; })) {
       toast('En la variante B cada pack debe ser uno de tu oferta (' + qA.join(', ') + ' piezas), sin repetir. Puedes quitar packs, reordenarlos y cambiar todo lo demás.'); return;
     }
-    var B = limpiaB(abModo.baseA, bDeEstado(), A), nota = resumenAB(A, B);
+    var pr = ONB.preciosDe(d._product);
+    if (pr.porPiezas && state.bars.some(function (b) { return b.qty > 1 && b.priceType === 'fixed'; })) {
+      toast('Las piezas de este producto cuestan distinto: en cada pack elige Price → "Amount off" o "Percentage off", no "Fixed price".'); return;
+    }
+    var B = limpiaB(abModo.baseA, bDeEstado(d._product), A), caro = null;
+    // Precio propio: solo igual o más barato. El descuento de la oferta vale para todas las visitantes; a B solo se le puede sumar.
+    B.bars.forEach(function (b) {
+      if (b.off == null && b.pct == null) return;
+      var a = A.bars.filter(function (y) { return y.qty === b.qty; })[0], tipo = (b.pct != null) === (a.pct != null);
+      var igualA = pr.porPiezas ? tipo && (b.pct != null ? b.pct === a.pct : b.off === (a.off || 0)) : b.price === a.price;
+      var menor = pr.porPiezas ? tipo && (b.pct != null ? b.pct > a.pct && b.pct <= 100 : b.off > (a.off || 0)) : b.price > 0 && b.price < a.price;
+      if (igualA) ONB.AB_PRECIO.forEach(function (k) { delete b[k]; });
+      else if (!menor) caro = caro || { b: b, a: a };
+    });
+    if (caro) {
+      toast('En la variante B el pack de ' + caro.b.qty + ' solo puede costar igual o menos que en tu oferta' + (pr.porPiezas ? ' (mismo tipo de descuento, igual o mayor)' : ' (' + mx(caro.a.price) + ')') +
+        '. Para probar un precio más alto: súbelo en tu oferta y deja el precio de hoy en B.'); return;
+    }
+    var nota = resumenAB(A, B);
     if (!nota.length) { toast('B es igual a A: cambia algo antes de ' + (t ? 'guardar' : 'empezar la prueba')); return; }
     var nombre = barra.querySelector('[data-abnombre]').value.trim() || d.name, pctB = Math.max(5, Math.min(95, Math.round(Number(barra.querySelector('[data-abpct]').value)) || 50));
-    var vB = { letra: 'B', nombre: 'B variant', nota: nota.slice(0, 4).join(' · ') + (nota.length > 4 ? '…' : ''), config: B };
-    var prueba = t ? Object.assign({}, t, { nombre: nombre, split: 100 - pctB, variantes: [t.variantes[0], vB] })
-      : { id: 't' + Date.now().toString(36), nombre: nombre, inicio: new Date().toISOString(), split: 100 - pctB, variantes: [{ letra: 'A', nombre: 'A variant', nota: 'Tu oferta actual' }, vB] };
-    var lista = t ? d._ab.map(function (y) { return y === t ? prueba : y; }) : (d._ab || []).concat(prueba);
+    var quieta = despues || !!(t && t.fin), viejos = t ? codigosDe(t) : [], nuevos = [], ahora = new Date().toISOString();
     // un regalo nuevo en B también tiene que costar $0 (la caja lo agrega al carrito al desbloquearlo)
     var regalos = ((B.gifts || {}).items || []).filter(function (g) { return g.type === 'product' && g.variantId; }).map(function (g) { return { variant: g.variantId, value: g.value }; });
     pub.disabled = true; pub.textContent = 'Guardando…';
-    return (regalos.length ? ONB.regalarGratis(regalos) : Promise.resolve()).then(function () { return ONB.guardarAB(d._product.id, lista); }).then(function () {
-      d._ab = lista; abModo = null; pintarBarraAB(); go('deals'); verArchivo();
-      toast(t ? 'Variante B guardada' : 'Prueba A/B en marcha: ' + pctB + '% de las visitantes ve B');
+    // en marcha: cada pack con precio propio estrena su código de descuento (los de antes se borran al final)
+    return (quieta ? Promise.resolve(B.bars) : ONB.codigosAB(d._product, B.bars)).then(function (bars) {
+      B.bars = bars; nuevos = bars.map(function (b) { return b.codeId; }).filter(Boolean);
+      var vB = { letra: 'B', nombre: 'B variant', nota: nota.slice(0, 4).join(' · ') + (nota.length > 4 ? '…' : ''), config: B };
+      var prueba = t ? Object.assign({}, t, { nombre: nombre, split: 100 - pctB, variantes: [t.variantes[0], vB] })
+        : Object.assign({ id: 't' + Date.now().toString(36), nombre: nombre, inicio: ahora, split: 100 - pctB, variantes: [{ letra: 'A', nombre: 'A variant', nota: 'Tu oferta actual' }, vB] }, despues ? { fin: ahora, ganador: '', borrador: true } : {});
+      var lista = t ? d._ab.map(function (y) { return y === t ? prueba : y; }) : (d._ab || []).concat(prueba);
+      return (regalos.length ? ONB.regalarGratis(regalos) : Promise.resolve()).then(function () { return ONB.guardarAB(d._product.id, lista); }).then(function () {
+        d._ab = lista; abModo = null; pintarBarraAB(); go('deals'); verArchivo();
+        toast(quieta ? 'Variante B guardada sin empezar: está en "A/B test archive"' : t ? 'Variante B guardada' : 'Prueba A/B en marcha: ' + pctB + '% de las visitantes ve B');
+        return ONB.borrarCodigos(viejos);
+      }, function (e) { return ONB.borrarCodigos(nuevos).then(function () { throw e; }); });
     }).catch(function (e) { toast('No se pudo guardar la prueba: ' + e.message); pintarBarraAB(); }).then(function () { pub.disabled = false; });
   }
   // el botón del editor (como en Kaching): la prueba parte de la oferta publicada
@@ -651,14 +749,17 @@
     if (!d) { toast('Publica la oferta primero: la prueba A/B parte de la oferta publicada'); return; }
     editarB(d, enCurso(d) || null);
   };
-  // en la variante B no se editan precio, piezas, nombre, fechas ni mercados: son de la oferta
+  // en la variante B no se editan piezas, precio de 1 pieza, nombre, fechas ni mercados: son de la oferta
   var renderEditorOrig = renderEditor;
   renderEditor = function () {
     renderEditorOrig.apply(this, arguments);
     if (!abModo) return;
     document.querySelectorAll('#v-editor [data-p]').forEach(function (i) {
       var k = i.getAttribute('data-p');
-      if (/^bars\.\d+\.(qty|priceType|value)$/.test(k) || /^(name|discountName|market|settings\.(startDate|startTime|hasEnd|endDate|noDecimals))$/.test(k)) { i.disabled = true; i.title = 'En una prueba A/B esto es lo de tu oferta (A)'; }
+      var m = k.match(/^bars\.(\d+)\.(qty|priceType|value)$/), precio1 = m && m[2] !== 'qty' && Number((state.bars[m[1]] || {}).qty) < 2;
+      if (m ? m[2] === 'qty' || precio1 : /^(name|discountName|market|settings\.(startDate|startTime|hasEnd|endDate|noDecimals))$/.test(k)) {
+        i.disabled = true; i.title = precio1 ? 'El precio de 1 pieza es el del producto. En la prueba se cambia el de los packs de 2 o más.' : 'En una prueba A/B esto es lo de tu oferta (A)';
+      }
     });
   };
   var ins = document.getElementById('abInsights'); if (ins && ins.closest('label')) ins.closest('label').style.display = 'none'; // interruptor de muestra
@@ -688,11 +789,24 @@
         : '<button class="btn sm" data-smart="' + i + '" title="Clona esta oferta en una variante B y la abre en el editor">⚗ A/B test</button>';
       if (sm) sm.outerHTML = boton; else if (keb) keb.insertAdjacentHTML('afterend', boton);
       if (sw) { sw.disabled = true; sw.style.cursor = 'default'; sw.title = 'Encendido = el producto está activo en Shopify. Se cambia desde Productos.'; }
-      if (menu) menu.innerHTML = '<button data-act="edit">Edit</button><button data-act="ab">' + (corre ? 'Ver prueba A/B' : '⚗ A/B test') + '</button>';
+      // menú ⋮ como el de Kaching, solo con lo que de verdad hace algo en la tienda
+      if (menu) menu.innerHTML = '<button data-act="edit"><svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 16l.8-3.6L13.6 3.6a1.4 1.4 0 012 0l.8.8a1.4 1.4 0 010 2L7.6 15.2 4 16z"/><path d="M12 5.2l2.8 2.8"/></svg>Edit</button>' +
+        '<button data-act="ab"><svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3h4M8.6 3v5L4.4 15a1.4 1.4 0 001.2 2h8.8a1.4 1.4 0 001.2-2l-4.2-7V3"/><path d="M6.6 12h6.8"/></svg>' + (corre ? 'Ver prueba A/B' : 'Set up A/B test') + '</button>' +
+        '<button data-act="analytics"><svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 16V11M8.2 16V4M12.4 16V8M16.6 16v-3"/></svg>Analytics</button>' +
+        '<button data-act="dup"><svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="7" width="9" height="9" rx="2"/><path d="M13 7V5.6A1.6 1.6 0 0011.4 4H5.6A1.6 1.6 0 004 5.6v5.8A1.6 1.6 0 005.6 13H7"/></svg>Duplicate</button><hr>' +
+        '<button data-act="delete" class="danger"><svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h12M8 6V4.4h4V6M6 6l.7 9.2a1.2 1.2 0 001.2 1.1h4.2a1.2 1.2 0 001.2-1.1L14 6M8.6 9v4.4M11.4 9v4.4"/></svg>Delete</button>';
     });
+    // el menú abierto va debajo de sus tres puntos (o encima si no cabe), siempre dentro de la pantalla
+    var abierto = document.querySelector('#dealRows .menu'), k = abierto && abierto.closest('td').querySelector('[data-menu]');
+    if (k) { var r = k.getBoundingClientRect(), alto = abierto.offsetHeight;
+      var vv = window.visualViewport, tope = vv ? vv.offsetLeft + vv.width : innerWidth, w = abierto.offsetWidth; // lo que se ve (en celular la página es más ancha que la pantalla)
+      abierto.style.left = Math.max(8, Math.min(r.left + w + 8 <= tope ? r.left : r.right - w, tope - w - 8)) + 'px';
+      abierto.style.top = (r.bottom + alto + 8 > innerHeight ? Math.max(8, r.top - alto - 4) : r.bottom + 4) + 'px'; }
     document.querySelectorAll('#dealRows [data-sel], #selAll').forEach(function (x) { x.style.display = 'none'; });
     $('bulkbar').classList.add('hide');
   };
+  // con el menú abierto, mover la página o la tabla lo cierra (está fijo a la pantalla)
+  window.addEventListener('scroll', function (e) { if (menuFor !== null && !(e.target.closest && e.target.closest('.menu'))) { menuFor = null; renderDeals(); } }, true);
 
   deals.length = 0; renderDeals();
   ONB.loadOrders(60).then(function (o) {
