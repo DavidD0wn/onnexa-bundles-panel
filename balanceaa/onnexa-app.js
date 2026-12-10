@@ -50,7 +50,9 @@
   }
 
   var distintos = function (product) { var ps = product.variants.nodes.map(function (v) { return Number(v.price); }); return ps.some(function (x) { return x !== ps[0]; }); };
+  var abModo = null, abAbriendo = false; // { d, t, baseA } mientras el editor edita la variante B de una prueba (t = null: prueba nueva)
   function abrir(product, cfg) {
+    if (!abAbriendo) { abModo = null; if (typeof pintarBarraAB === 'function') pintarBarraAB(); }
     actual = product;
     var v1 = product.variants.nodes[0];
     UNIT_PRICE = Number(v1.price); UNIT_COMPARE = Number(v1.compareAtPrice || v1.price);
@@ -173,6 +175,7 @@
   // Publish = escribir en Shopify
   var pub = document.getElementById('publishBtn');
   pub.onclick = function () {
+    if (abModo) { guardarB(); return; }
     if (!actual) { toast('Abre o crea una oferta primero'); return; }
     // Publish ya no crea variantes: guarda la caja de ofertas y rehace los descuentos de los paquetes
     var aviso = '¿Publicar la oferta de "' + actual.title + '"?\n\nSe actualizan la caja de ofertas y los descuentos de los paquetes' +
@@ -373,18 +376,12 @@
       (pedidos.length && lista.length && sin.length ? '<p style="color:var(--muted);margin-top:14px">Sin pedidos en estos ' + diasPaq + ' días: ' + sin.map(function (d) { return esc(corto(d._product.title)); }).join(' · ') + '</p>' : '');
   }
   tarjeta.addEventListener('click', function (e) { var b = e.target.closest('[data-d]'); if (b) { diasPaq = Number(b.getAttribute('data-d')); renderPaquetes(); } });
-  /* ------------------------------------------------ pruebas A/B (archivo como Kaching) */
-  // Cada oferta guarda sus pruebas en el metafield onnexa.bundle_ab. Los pedidos de una variante traen en la línea
-  // _pb_ab = "<id de la prueba>:<letra>"; las visitas de cada variante vienen en variantes[].visitas.
-  // Oferta + cambios de la variante B (lo mismo que hace pl-bundle.js en la tienda): solo presentación, nunca precios.
-  var CAMPOS_B = ['title', 'subtitle', 'label', 'image', 'badge'];
-  function mezclarCfg(base, cambios) {
-    var c = JSON.parse(JSON.stringify(base || {}));
-    if (!cambios) return c;
-    ['title', 'preselected', 'style'].forEach(function (k) { if (cambios[k] != null) c[k] = cambios[k]; });
-    (cambios.bars || []).forEach(function (b, i) { var a = (c.bars || [])[i]; if (a) CAMPOS_B.forEach(function (k) { if (k in b) a[k] = b[k]; }); });
-    return c;
-  }
+  /* ------------------------------------------------ pruebas A/B (como Kaching) */
+  // Cada oferta guarda sus pruebas en el metafield onnexa.bundle_ab. A = la oferta publicada. B = una copia completa
+  // que se edita en el editor de siempre (v.config); la tienda la mezcla con ONB.varianteAB (precios y piezas de A).
+  // Los pedidos de una variante traen en la línea _pb_ab = "<id de la prueba>:<letra>".
+  var igual = function (a, b) { return JSON.stringify(a === undefined ? null : a) === JSON.stringify(b === undefined ? null : b); };
+  var cfgDe = function (d, v) { return ONB.varianteAB(d._config, v && v.config); };
   // dibuja el bundle de una configuración (el mismo dibujo del editor), sin tocar lo que esté abierto en el editor
   function dibujar(el, d, cfg) {
     var guarda = JSON.parse(JSON.stringify(state)), up = UNIT_PRICE, uc = UNIT_COMPARE, v1 = d._product.variants.nodes[0];
@@ -403,15 +400,32 @@
     var vs = (t.variantes || []).filter(function (v) { return !letra || v.letra === letra; }), cuenta = (d._stats && d._stats.ab) || {};
     var visDe = function (v) { var n = cuenta[t.id + ':' + v.letra]; return n != null ? n : v.visitas; };
     var vis = vs.some(function (v) { return visDe(v) != null; }) ? vs.reduce(function (a, v) { return a + (visDe(v) || 0); }, 0) : null;
-    var total = tot('totalPedidos'), r = { visitors: vis, cost: d.cost, share: [1], atcRate: 0, total: total, added: tot('extra'), aov: p.pedidos ? total / p.pedidos : 0,
+    var total = tot('totalPedidos'), r = { visitors: vis, pedidos: p.pedidos, cost: d.cost, share: [1], atcRate: 0, total: total, added: tot('extra'), aov: p.pedidos ? total / p.pedidos : 0,
       cr: vis ? p.pedidos / vis * 100 : 0, rpv: vis ? total / vis : 0 };
-    var bars = mezclarCfg(d._config, cfg).bars || [];
+    var bars = ONB.varianteAB(d._config, cfg).bars || [];
     r._barras = bars.map(function (b) {
       var f = p.filas.filter(function (x) { return x.u === b.qty; })[0] || { pedidos: 0, totalPedidos: 0, extra: 0 };
       return { name: nombreBarra(b), visitors: vis, cost: d.cost, share: [1], atcRate: 0, cr: vis ? f.pedidos / vis * 100 : 0, rpv: vis ? f.totalPedidos / vis : 0,
         aov: f.pedidos ? f.totalPedidos / f.pedidos : 0, added: f.extra, total: f.totalPedidos };
     });
     return r;
+  }
+  // probabilidad de que B convierta mejor que A (dos proporciones, aproximación normal)
+  function probB(vA, oA, vB, oB) {
+    if (!vA || !vB || (!oA && !oB)) return null;
+    var pA = oA / vA, pB = oB / vB, se = Math.sqrt(pA * (1 - pA) / vA + pB * (1 - pB) / vB); if (!se) return null;
+    var z = (pB - pA) / se, k = 1 / (1 + 0.2316419 * Math.abs(z));
+    var cola = 0.3989423 * Math.exp(-z * z / 2) * k * (0.3193815 + k * (-0.3565638 + k * (1.781478 + k * (-1.821256 + k * 1.330274))));
+    return z > 0 ? 1 - cola : cola;
+  }
+  ONB.probB = probB;
+  function veredicto(d, t) {
+    var a = metricasAB(d, t, 'A'), b = metricasAB(d, t, 'B', t.variantes[1] && t.variantes[1].config);
+    if (a.visitors == null || b.visitors == null) return 'Las visitas de cada variante se actualizan cada hora: todavía no llegan las de esta prueba.';
+    var p = probB(a.visitors, a.pedidos, b.visitors, b.pedidos), dias = ((t.fin ? Date.parse(t.fin) : Date.now()) - Date.parse(t.inicio)) / 864e5;
+    var falta = dias < 7 || a.pedidos < 25 || b.pedidos < 25 ? ' Aún es pronto para decidir: conviene esperar 7 días y 25 pedidos por variante (van ' + a.pedidos + ' en A y ' + b.pedidos + ' en B).' : '';
+    if (p == null) return 'Todavía no hay pedidos para comparar.' + falta;
+    return (p >= 0.5 ? 'B' : 'A') + ' convierte mejor con ' + Math.round((p >= 0.5 ? p : 1 - p) * 100) + '% de probabilidad.' + falta;
   }
   var LUPA = '<svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M13 13l4.5 4.5"/></svg>';
   function renderArchivoAB() {
@@ -424,38 +438,43 @@
     pruebas.sort(function (a, b) { return Date.parse(b.t.inicio) - Date.parse(a.t.inicio); });
     $('dealRows').innerHTML = pruebas.length ? pruebas.map(function (x) {
       var t = x.t, ini = Date.parse(t.inicio), fin = t.fin ? Date.parse(t.fin) : Date.now(), dias = Math.max(1, Math.round((fin - ini) / 864e5));
-      var abierta = openRows.has(x.key), m = metricasAB(x.d, t, null);
+      var abierta = openRows.has(x.key) || !t.fin, m = metricasAB(x.d, t, null), pctB = 100 - (t.split || 50);
       var h = '<tr><td class="cb"></td><td><button class="chevbtn ' + (abierta ? 'open' : '') + '" data-expand="' + x.key + '" aria-label="Ver variantes">›</button></td>' +
-        '<td style="white-space:nowrap"><b>' + esc(t.nombre || x.d.name) + '</b>' + (t.fin ? '' : '<span class="chip">En curso</span>') + '</td>' +
+        '<td style="white-space:nowrap"><b>' + esc(t.nombre || x.d.name) + '</b>' + (t.fin ? '' : '<span class="chip">En curso</span>') + '<span class="sub" style="display:block">' + esc(x.d.name) + '</span></td>' +
         '<td style="white-space:nowrap">' + dias + (dias === 1 ? ' day' : ' days') + ' (' + fechaCorta(ini) + '-' + fechaCorta(fin) + ')</td>' + celdas(m) +
-        '<td>' + (t.fin && !enCurso(x.d) ? '<button class="btn sm" data-reiniciar="' + x.key + '" style="white-space:nowrap">⟲ Start over</button>' : '') + '</td></tr>';
-      if (abierta) (t.variantes || []).forEach(function (v, j) {
-        var kv = x.key + '_' + j, vab = openRows.has(kv), mv = metricasAB(x.d, t, v.letra, v.config);
-        h += '<tr class="subv"><td class="cb"></td><td></td><td><div class="row nowrap" style="gap:6px"><button class="chevbtn ' + (vab ? 'open' : '') + '" data-expand="' + kv + '" aria-label="Ver paquetes">›</button>' +
-          '<span style="white-space:nowrap">' + esc(v.nombre || (v.letra + ' variant')) + '</span><button class="eye" data-abprev="' + x.key + '|' + j + '" title="Ver cómo se ve este bundle">' + LUPA + '</button>' +
-          (t.ganador === v.letra ? '<span class="chip" style="background:#cdfee1;color:#0c5132">Winner</span>' : '') + '</div>' +
-          (v.nota ? '<span class="sub" style="display:block;margin-left:30px">' + esc(v.nota) + '</span>' : '') + '</td><td></td>' + celdas(mv) +
-          '<td>' + (t.fin ? '' : '<button class="btn sm" data-ganadora="' + x.key + '|' + j + '" style="white-space:nowrap">Pick winner</button>') + '</td></tr>';
-        if (vab) h += barras(mv);
-      });
+        '<td style="white-space:nowrap">' + (!t.fin ? '<button class="btn sm" data-editarb="' + x.key + '">Edit B</button> <button class="btn sm dark" data-terminar="' + x.key + '">End A/B test</button>'
+          : !enCurso(x.d) ? '<button class="btn sm" data-reiniciar="' + x.key + '">⟲ Start over</button>' : '') + '</td></tr>';
+      if (abierta) {
+        (t.variantes || []).forEach(function (v, j) {
+          var kv = x.key + '_' + j, vab = openRows.has(kv), mv = metricasAB(x.d, t, v.letra, v.config);
+          h += '<tr class="subv"><td class="cb"></td><td></td><td><div class="row nowrap" style="gap:6px"><button class="chevbtn ' + (vab ? 'open' : '') + '" data-expand="' + kv + '" aria-label="Ver paquetes">›</button>' +
+            '<span style="white-space:nowrap">' + esc(v.nombre || (v.letra + ' variant')) + ' · ' + (j ? pctB : 100 - pctB) + '%</span><button class="eye" data-abprev="' + x.key + '|' + j + '" title="Ver cómo se ve este bundle">' + LUPA + '</button>' +
+            (t.ganador === v.letra ? '<span class="chip" style="background:#cdfee1;color:#0c5132">Winner</span>' : '') + '</div>' +
+            (v.nota ? '<span class="sub" style="display:block;margin-left:30px;white-space:normal;max-width:340px">' + esc(v.nota) + '</span>' : '') + '</td><td></td>' + celdas(mv) + '<td></td></tr>';
+          if (vab) h += barras(mv);
+        });
+        h += '<tr class="subv"><td class="cb"></td><td></td><td colspan="' + (span - 2) + '" style="color:var(--muted);padding-left:30px;white-space:normal">' + esc(veredicto(x.d, t)) + '</td></tr>';
+      }
       return h;
-    }).join('') : '<tr><td colspan="' + span + '" style="text-align:center;color:var(--muted);padding:28px">Todavía no hay pruebas A/B. Cuando hagas una, aquí verás cada variante con sus números, la ganadora y la lupa para ver cómo se ve su bundle.</td></tr>';
+    }).join('') : '<tr><td colspan="' + span + '" style="text-align:center;color:var(--muted);padding:28px">Todavía no hay pruebas A/B. Abre una oferta publicada y pulsa "Setup A/B test": se clona en una variante B que editas completa; aquí verás los números de cada una.</td></tr>';
     $('bulkbar').classList.add('hide');
     return pruebas;
   }
-  // lupa: vista previa del bundle de esa variante (el mismo dibujo del editor, con la configuración de la variante)
+  // lupa: vista previa del bundle de una variante (el mismo dibujo del editor, con la configuración de la variante)
   var pop = document.createElement('div');
   pop.style.cssText = 'position:fixed;z-index:60;display:none;width:min(430px,92vw);max-height:80vh;overflow:auto;background:#fff;border-radius:14px;box-shadow:0 18px 50px -12px rgba(0,0,0,.35);padding:14px 16px';
   document.body.appendChild(pop);
-  function verVariante(btn) {
-    var p = btn.getAttribute('data-abprev').split('|'), j = Number(p[1]), m = p[0].match(/^ab(\d+)_(\d+)$/);
-    var d = deals[Number(m[1])], t = d._ab[Number(m[2])], v = t.variantes[j];
-    pop.innerHTML = '<div class="row between" style="margin-bottom:10px"><b>Preview · ' + esc(v.nombre || v.letra) + '</b><button class="btn sm" data-cerrar>Close</button></div><div class="pb" id="abPrevW"></div>';
-    dibujar(document.getElementById('abPrevW'), d, mezclarCfg(d._config, v.config));
+  function verCfg(btn, titulo, d, cfg) {
+    pop.innerHTML = '<div class="row between" style="margin-bottom:10px"><b>Preview · ' + esc(titulo) + '</b><button class="btn sm" data-cerrar>Close</button></div><div class="pb" id="abPrevW"></div>';
+    dibujar(document.getElementById('abPrevW'), d, cfg);
     var r = btn.getBoundingClientRect();
     pop.style.display = 'block';
     pop.style.left = Math.max(8, Math.min(r.left, innerWidth - pop.offsetWidth - 8)) + 'px';
     pop.style.top = Math.max(8, Math.min(r.bottom + 6, innerHeight - pop.offsetHeight - 8)) + 'px';
+  }
+  function verVariante(btn) {
+    var p = btn.getAttribute('data-abprev').split('|'), x = deClave(p[0]), v = x.t.variantes[Number(p[1])];
+    verCfg(btn, v.nombre || v.letra, x.d, cfgDe(x.d, v));
   }
   var enCurso = function (d) { return (d._ab || []).filter(function (t) { return !t.fin; })[0]; };
   var deClave = function (k) { var m = k.match(/^ab(\d+)_(\d+)$/), d = deals[Number(m[1])]; return { d: d, t: d._ab[Number(m[2])] }; };
@@ -463,88 +482,179 @@
     return ONB.guardarAB(d._product.id, pruebas).then(function () { d._ab = pruebas; toast(aviso); renderDeals(); })
       .catch(function (e) { toast('No se pudo guardar la prueba: ' + e.message); });
   }
-  // terminar la prueba con una ganadora; si gana B, su presentación pasa a ser la oferta
-  function elegirGanadora(clave) {
-    var p = clave.split('|'), x = deClave(p[0]), v = x.t.variantes[Number(p[1])];
-    if (!window.confirm('¿Terminar la prueba con "' + (v.nombre || v.letra) + '" como ganadora?' + (v.config ? '\n\nSus títulos, etiquetas y badges pasan a la oferta para todas las clientas.' : ''))) return;
-    var pruebas = x.d._ab.map(function (t) { return t === x.t ? Object.assign({}, t, { fin: new Date().toISOString(), ganador: v.letra }) : t; });
-    var paso = v.config ? ONB.guardarConfig(x.d._product.id, mezclarCfg(x.d._config, v.config)).then(function () { x.d._config = mezclarCfg(x.d._config, v.config); }) : Promise.resolve();
-    paso.then(function () { return guardarPruebas(x.d, pruebas, (v.nombre || v.letra) + ' ganó: la prueba quedó en el archivo'); })
-      .catch(function (e) { toast('No se pudo aplicar la ganadora: ' + e.message); });
+  var verArchivo = function () { dealFilter = 'archived'; document.querySelectorAll('[data-f]').forEach(function (x) { x.classList.toggle('on', x.getAttribute('data-f') === 'archived'); }); renderDeals(); };
+
+  /* "End A/B test" como Kaching: Choose A / Choose B / End without a winner. La elegida queda como la oferta establecida. */
+  var modal = document.createElement('div'); modal.className = 'modal'; modal.id = 'nuevaAB';
+  document.body.appendChild(modal);
+  var estilo = document.createElement('style');
+  estilo.textContent = '#nuevaAB .box{background:#fff}#nuevaAB table{width:100%;border-collapse:collapse;margin:12px 0}#nuevaAB td,#nuevaAB th{padding:8px 6px;border-bottom:1px solid #eee;text-align:left}#nuevaAB .num{text-align:right}' +
+    '#abBarra .input{border:1px solid #8a8a8a55;border-radius:8px;padding:7px 9px;background:#fff;outline:none;min-width:0;margin-top:3px}#abBarra .input:focus{border-color:#303030;box-shadow:0 0 0 1px #303030}' +
+    '#abBarra label.hint{font-size:12px;font-weight:500;color:var(--ink)}';
+  document.head.appendChild(estilo);
+  function abrirFin(clave) {
+    var x = deClave(clave), t = x.t;
+    var fila = function (v) {
+      var m = metricasAB(x.d, t, v.letra, v.config);
+      return '<tr><td><b>' + esc(v.nombre || v.letra) + '</b>' + (v.nota ? '<span class="sub" style="display:block;white-space:normal">' + esc(v.nota) + '</span>' : '') + '</td>' +
+        '<td class="num">' + (m.visitors == null ? '—' : m.visitors) + '</td><td class="num">' + m.pedidos + '</td><td class="num">' + (m.visitors ? m.cr.toFixed(1) + '%' : '—') + '</td>' +
+        '<td class="num">' + mx(m.aov) + '</td><td class="num">' + mx(m.total) + '</td><td class="num"><button class="btn sm dark" data-elegir="' + v.letra + '">Choose ' + v.letra + '</button></td></tr>';
+    };
+    modal.innerHTML = '<div class="box" style="max-width:780px;width:94vw;max-height:92vh;overflow:auto"><div class="row between"><h2 style="font-size:18px">End A/B test · ' + esc(t.nombre || x.d.name) + '</h2><button class="btn sm" data-x>Cancelar</button></div>' +
+      '<div class="hint">La variante que elijas queda como tu oferta para todas las clientas. La otra se guarda en "A/B test archive".</div>' +
+      '<table><tr><th>Variante</th><th class="num">Visitors</th><th class="num">Orders</th><th class="num">CR</th><th class="num">AOV</th><th class="num">Revenue</th><th></th></tr>' + t.variantes.map(fila).join('') + '</table>' +
+      '<p class="hint" style="background:#f6f6f7;border-radius:8px;padding:8px 10px">' + esc(veredicto(x.d, t)) + '</p>' +
+      '<div class="row" style="justify-content:flex-end;gap:8px;margin-top:14px"><button class="btn" data-elegir="">End without a winner</button></div></div>';
+    modal.oninput = modal.onchange = null;
+    modal.onclick = function (e) {
+      if (e.target === modal || e.target.closest('[data-x]')) { modal.classList.remove('open'); return; }
+      var b = e.target.closest('[data-elegir]'); if (!b) return;
+      modal.classList.remove('open'); terminar(x, b.getAttribute('data-elegir'));
+    };
+    modal.classList.add('open');
   }
-  // volver a correr una prueba terminada con las mismas variantes
+  function terminar(x, letra) {
+    var v = letra && x.t.variantes.filter(function (y) { return y.letra === letra; })[0];
+    var cfg = v && v.config ? cfgDe(x.d, v) : null; // B gana: su caja pasa a ser la oferta (con los precios y descuentos de A)
+    var pruebas = x.d._ab.map(function (t) { return t === x.t ? Object.assign({}, t, { fin: new Date().toISOString(), ganador: letra || '' }) : t; });
+    var paso = cfg ? ONB.guardarConfig(x.d._product.id, cfg, x.d._config).then(function () { x.d._config = cfg; }) : Promise.resolve();
+    return paso.then(function () { return guardarPruebas(x.d, pruebas, letra ? 'Variante ' + letra + ' elegida: ya es tu oferta para todas' : 'Prueba terminada sin ganadora: se queda tu oferta como estaba'); })
+      .catch(function (e) { toast('No se pudo terminar la prueba: ' + e.message); });
+  }
+  // volver a correr una prueba terminada con la misma variante B
   function reiniciar(clave) {
     var x = deClave(clave);
     if (enCurso(x.d)) { toast('Esta oferta ya tiene una prueba en curso'); return; }
     var nueva = { id: 't' + Date.now().toString(36), nombre: x.t.nombre, inicio: new Date().toISOString(), split: x.t.split || 50,
       variantes: x.t.variantes.map(function (v) { return { letra: v.letra, nombre: v.nombre, nota: v.nota, config: v.config }; }) };
-    guardarPruebas(x.d, x.d._ab.concat(nueva), 'Prueba reiniciada: 50% ve A y 50% ve B');
+    guardarPruebas(x.d, x.d._ab.concat(nueva), 'Prueba reiniciada con la misma variante B');
   }
   document.getElementById('dealRows').addEventListener('click', function (e) {
-    var b = e.target.closest('[data-abprev], [data-ganadora], [data-reiniciar], [data-smart]'); if (!b) return;
-    if (b.hasAttribute('data-smart')) { var d = deals[Number(b.getAttribute('data-smart'))]; if (!d || !d._product) return; e.stopImmediatePropagation(); e.preventDefault(); abrirNuevaPrueba(d); return; }
+    var b = e.target.closest('[data-abprev], [data-terminar], [data-editarb], [data-reiniciar], [data-smart]'); if (!b) return;
     e.stopImmediatePropagation(); e.preventDefault();
-    if (b.hasAttribute('data-abprev')) verVariante(b);
-    else if (b.hasAttribute('data-ganadora')) elegirGanadora(b.getAttribute('data-ganadora'));
+    if (b.hasAttribute('data-smart')) { var d = deals[Number(b.getAttribute('data-smart'))]; if (d && d._product) editarB(d, enCurso(d) || null); }
+    else if (b.hasAttribute('data-abprev')) verVariante(b);
+    else if (b.hasAttribute('data-terminar')) abrirFin(b.getAttribute('data-terminar'));
+    else if (b.hasAttribute('data-editarb')) { var x = deClave(b.getAttribute('data-editarb')); editarB(x.d, x.t); }
     else reiniciar(b.getAttribute('data-reiniciar'));
   }, true);
 
-  /* "Smart test": crear la prueba. A = la oferta tal cual; B = lo que se cambie aquí (solo presentación). */
-  var modal = document.createElement('div'); modal.className = 'modal'; modal.id = 'nuevaAB';
-  document.body.appendChild(modal);
-  // mismos campos que el editor de la maqueta (.field input)
-  var estilo = document.createElement('style');
-  estilo.textContent = '#nuevaAB .box{background:#fff}#nuevaAB .input{border:1px solid #8a8a8a55;border-radius:8px;padding:7px 9px;background:#fff;outline:none;min-width:0;margin-top:3px}' +
-    '#nuevaAB .input:focus{border-color:#303030;box-shadow:0 0 0 1px #303030}#nuevaAB label.hint{font-size:12px;font-weight:500;color:var(--ink)}';
-  document.head.appendChild(estilo);
-  function abrirNuevaPrueba(d) {
-    var corriendo = enCurso(d);
-    if (corriendo) { toast('Esta oferta ya tiene una prueba en curso: la ves en "A/B test archive"'); return; }
-    var c = d._config, bars = c.bars || [], campo = function (id, val, ph) { return '<input class="input" data-b="' + id + '" value="' + esc(val || '') + '" placeholder="' + esc(ph || '') + '" style="width:100%">'; };
-    modal.innerHTML = '<div class="box" style="max-width:1000px;width:96vw;max-height:92vh;overflow:auto">' +
-      '<div class="row between"><div><h2 style="font-size:18px">Nueva prueba A/B · ' + esc(d.name) + '</h2>' +
-      '<div class="hint">A = tu oferta como está hoy. B = lo que cambies abajo. La mitad de las visitantes ve A y la otra mitad B, y cada una ve siempre la misma.</div></div><button class="btn sm" data-x>Cancelar</button></div>' +
-      '<p class="hint" style="background:#fff8e6;border-radius:8px;padding:8px 10px;margin:10px 0">El precio no se puede probar: en el plan Basic de Shopify el precio de cada pack lo pone un descuento automático igual para todas. Sí puedes probar títulos, etiquetas, badges, qué paquete viene marcado y el título del bloque.</p>' +
-      '<div style="display:grid;grid-template-columns:minmax(280px,1fr) minmax(280px,1fr) minmax(280px,1fr);gap:16px;align-items:start">' +
-        '<div><label class="hint">Nombre de la prueba</label>' + campo('nombre', d.name.replace(/ · packs$/, '') + ' — ' + new Date().toLocaleDateString('es-MX', { day: 'numeric', month: 'short' })) +
-        '<label class="hint" style="display:block;margin-top:10px">Título del bloque (B)</label>' + campo('title', c.title) +
-        '<label class="hint" style="display:block;margin-top:10px">Paquete marcado al abrir (B)</label><select class="input" data-b="preselected" style="width:100%">' +
-          bars.map(function (b, i) { return '<option value="' + i + '"' + (i === (c.preselected || 0) ? ' selected' : '') + '>' + esc(nombreBarra(b)) + '</option>'; }).join('') + '</select>' +
-        bars.map(function (b, i) { return '<div style="margin-top:12px;padding-top:10px;border-top:1px solid #eee"><b>' + esc(b.title || ('Barra ' + (i + 1))) + '</b>' +
-          '<label class="hint" style="display:block;margin-top:6px">Título</label>' + campo('bars.' + i + '.title', b.title) +
-          '<label class="hint" style="display:block;margin-top:6px">Etiqueta</label>' + campo('bars.' + i + '.label', b.label) +
-          '<label class="hint" style="display:block;margin-top:6px">Badge (vacío = sin badge)</label>' + campo('bars.' + i + '.badge', b.badge) + '</div>'; }).join('') + '</div>' +
-        '<div><b>A · como está hoy</b><div class="pb" id="nabA" style="margin-top:8px"></div></div>' +
-        '<div><b>B · con tus cambios</b><div class="pb" id="nabB" style="margin-top:8px"></div></div>' +
-      '</div><div class="row" style="justify-content:flex-end;gap:8px;margin-top:16px"><button class="btn" data-x>Cancelar</button><button class="btn dark" data-empezar>Empezar prueba</button></div></div>';
-    var leerB = function () {
-      var b = { bars: bars.map(function () { return {}; }) };
-      modal.querySelectorAll('[data-b]').forEach(function (el) {
-        var k = el.getAttribute('data-b'); if (k === 'nombre') return;
-        var m = k.match(/^bars\.(\d+)\.(\w+)$/), val = k === 'preselected' ? Number(el.value) : el.value.trim();
-        if (m) b.bars[Number(m[1])][m[2]] = val; else b[k] = val;
-      });
-      return b;
-    };
-    var pintar = function () { dibujar(document.getElementById('nabA'), d, c); dibujar(document.getElementById('nabB'), d, mezclarCfg(c, leerB())); };
-    modal.oninput = pintar; modal.onchange = pintar;
-    modal.onclick = function (e) {
-      if (e.target === modal || e.target.closest('[data-x]')) { modal.classList.remove('open'); return; }
-      if (!e.target.closest('[data-empezar]')) return;
-      var b = leerB(), cambios = [];
-      if ((b.title || '') !== (c.title || '')) cambios.push('título del bloque');
-      if (b.preselected !== (c.preselected || 0)) cambios.push('marca ' + nombreBarra(bars[b.preselected]));
-      bars.forEach(function (x, i) { CAMPOS_B.forEach(function (k) { if (k in b.bars[i] && (b.bars[i][k] || '') !== (x[k] || '')) cambios.push((x.title || 'barra ' + (i + 1)) + ': ' + k); }); });
-      if (!cambios.length) { toast('B es igual a A: cambia algo antes de empezar'); return; }
-      var nombre = modal.querySelector('[data-b="nombre"]').value.trim() || d.name;
-      var prueba = { id: 't' + Date.now().toString(36), nombre: nombre, inicio: new Date().toISOString(), split: 50,
-        variantes: [{ letra: 'A', nombre: 'A variant', nota: 'Actual' }, { letra: 'B', nombre: 'B variant', nota: cambios.slice(0, 3).join(' · ') + (cambios.length > 3 ? '…' : ''), config: b }] };
-      modal.classList.remove('open');
-      guardarPruebas(d, (d._ab || []).concat(prueba), 'Prueba A/B en marcha: la mitad de las visitantes ve B').then(function () { dealFilter = 'archived'; document.querySelectorAll('[data-f]').forEach(function (x) { x.classList.toggle('on', x.getAttribute('data-f') === 'archived'); }); renderDeals(); });
-    };
-    modal.classList.add('open'); pintar();
+  /* Variante B en el editor de siempre: se abre con una copia de la oferta, se cambia lo que sea y "Empezar prueba" la guarda. */
+  var PRES = ['title', 'subtitle', 'label', 'image', 'badge', 'soldOut'];
+  var barra = document.createElement('div'); barra.id = 'abBarra';
+  barra.style.cssText = 'display:none;background:#f3eeff;border:1px solid #cdbcff;border-radius:12px;padding:12px 14px;margin:0 0 12px;font-size:13px';
+  var vEd = document.getElementById('v-editor'); vEd.insertBefore(barra, vEd.firstChild);
+  // lo que una variante B puede traer, tal como lo arma el editor (sin precios, descuentos ni fechas: esos son de A)
+  function bDeEstado() {
+    var c = ONB.configFromState(state, { dealId: '', unitCompare: 0, discounts: {}, priceOf: function () { return 0; }, variantOf: function () { return null; } }), o = {};
+    ONB.AB_B.forEach(function (k) { if (c[k] !== undefined) o[k] = c[k]; });
+    o.bars = c.bars.map(function (b) { var n = { qty: b.qty }; PRES.forEach(function (f) { if (b[f] !== undefined) n[f] = b[f]; }); return n; });
+    return JSON.parse(JSON.stringify(o));
   }
-  document.addEventListener('click', function (e) { if (pop.style.display === 'block' && (e.target.closest('[data-cerrar]') || (!pop.contains(e.target) && !e.target.closest('[data-abprev]')))) pop.style.display = 'none'; });
+  // lo que no se tocó en el editor se guarda tal cual está en la oferta: así B solo difiere en lo que se cambió a propósito
+  function limpiaB(base, n, A) {
+    var o = { v: 2 };
+    ONB.AB_B.forEach(function (k) { var val = k !== 'preselected' && igual(base[k], n[k]) ? A[k] : n[k]; if (val !== undefined) o[k] = val; });
+    o.bars = n.bars.map(function (b) {
+      var bb = base.bars.filter(function (y) { return y.qty === b.qty; })[0], a = A.bars.filter(function (y) { return y.qty === b.qty; })[0], r = { qty: b.qty };
+      PRES.forEach(function (f) { var val = bb && a && igual(bb[f], b[f]) ? a[f] : b[f]; if (val !== undefined) r[f] = val; });
+      return r;
+    });
+    // umbral de cada regalo en piezas: si no se tocaron los regalos, el de la oferta; si se editaron, el del pack elegido en el editor
+    var deA = igual(base.gifts, n.gifts);
+    if (o.gifts && o.gifts.items) o.gifts = Object.assign({}, o.gifts, { items: o.gifts.items.map(function (g) {
+      return Object.assign({}, g, { unlockQty: ((deA ? A : n).bars[(g.unlockAt || 1) - 1] || {}).qty || 1 });
+    }) });
+    return o;
+  }
+  // en qué se diferencia B de A, en palabras (la nota que se ve en el archivo)
+  function resumenAB(A, B) {
+    var m = ONB.varianteAB(A, B), r = [], q = function (b) { return b.qty; }, nom = function (b) { return 'pack de ' + b.qty; };
+    var de = function (c, qty) { return c.bars.filter(function (b) { return b.qty === qty; })[0]; };
+    if ((m.title || '') !== (A.title || '')) r.push('título del bloque');
+    var qa = A.bars.map(q), qm = m.bars.map(q);
+    A.bars.forEach(function (b) { if (qm.indexOf(b.qty) < 0) r.push('sin el ' + nom(b)); });
+    if (qm.join() !== qa.filter(function (y) { return qm.indexOf(y) >= 0; }).join()) r.push('otro orden de packs');
+    if (qm[m.preselected || 0] !== qa[A.preselected || 0]) r.push('marcado el ' + nom(m.bars[m.preselected || 0]));
+    m.bars.forEach(function (b) {
+      var a = de(A, b.qty), c = [];
+      [['title', 'título'], ['subtitle', 'subtítulo'], ['label', 'etiqueta'], ['badge', 'badge'], ['image', 'imagen'], ['soldOut', 'agotado']].forEach(function (f) { if (!igual(a[f[0]] || '', b[f[0]] || '')) c.push(f[1]); });
+      if (c.length) r.push(nom(b) + ': ' + c.join(', '));
+    });
+    var reg = function (c) { return c.gifts && Object.assign({}, c.gifts, { items: (c.gifts.items || []).map(function (g) { return Object.assign({}, g, { unlockAt: (c.bars[(g.unlockAt || 1) - 1] || {}).qty }); }) }); };
+    if (!igual(reg(A), reg(m))) r.push('regalos'); // por piezas: reordenar packs no cuenta como cambiar los regalos
+    if (!igual(A.style, m.style)) r.push('colores y estilo');
+    if (!igual([!!A.perItem, !!A.noCompare, A.mixLabel || ''], [!!m.perItem, !!m.noCompare, m.mixLabel || ''])) r.push('cómo se muestran los precios');
+    return r;
+  }
+  ONB.resumenAB = resumenAB; ONB.limpiaB = limpiaB;
+  function pintarBarraAB() {
+    barra.style.display = abModo ? '' : 'none';
+    pub.textContent = abModo ? (abModo.t ? 'Guardar variante B' : 'Empezar prueba') : 'Publish';
+    document.getElementById('draftBtn').style.display = abModo ? 'none' : '';
+    var s = document.getElementById('setupAB'); if (s) s.style.display = abModo ? 'none' : '';
+    if (!abModo) return;
+    var d = abModo.d, t = abModo.t, pctB = t ? 100 - (t.split || 50) : 50;
+    var nombre = t ? t.nombre : d.name.replace(/ · packs$/, '') + ' — ' + new Date().toLocaleDateString('es-MX', { day: 'numeric', month: 'short' });
+    barra.innerHTML = '<div class="row between" style="gap:12px;flex-wrap:wrap;align-items:flex-start"><div style="flex:1;min-width:260px"><b>⚗ Prueba A/B · ' + esc(d.name) + ' · estás editando la variante B</b>' +
+      '<div class="hint" style="margin-top:4px">B empezó como una copia de tu oferta. Cambia lo que quieras: textos, etiquetas, badges, imágenes, pack marcado, orden, quitar un pack, regalos, colores y estilo. ' +
+      'El precio y las piezas de cada pack son los de tu oferta (A): Shopify los cobra con descuentos que valen para todas las visitantes.</div></div>' +
+      '<div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end"><label class="hint">Nombre de la prueba<br><input class="input" data-abnombre value="' + esc(nombre) + '" style="width:220px"></label>' +
+      '<label class="hint">% que ve B<br><input class="input" data-abpct type="number" min="5" max="95" value="' + pctB + '" style="width:74px"></label>' +
+      '<button class="btn sm" data-abvera>Ver A</button><button class="btn sm" data-absalir>Salir sin guardar</button></div></div>';
+  }
+  barra.addEventListener('click', function (e) {
+    if (!abModo) return;
+    if (e.target.closest('[data-abvera]')) { e.stopPropagation(); verCfg(e.target.closest('[data-abvera]'), 'A · tu oferta actual', abModo.d, abModo.d._config); }
+    else if (e.target.closest('[data-absalir]')) { abModo = null; pintarBarraAB(); go('deals'); renderDeals(); }
+  });
+  function editarB(d, t) {
+    abAbriendo = true;
+    try {
+      abrir(d._product, d._config); // A pasada por el editor: la referencia para saber qué se cambió
+      abModo = { d: d, t: t || null, baseA: bDeEstado() };
+      if (t && t.variantes[1] && t.variantes[1].config) abrir(d._product, cfgDe(d, t.variantes[1]));
+    } finally { abAbriendo = false; }
+    pintarBarraAB(); renderEditor(); renderPreview();
+  }
+  function guardarB() {
+    var d = abModo.d, t = abModo.t, A = d._config, qA = A.bars.map(function (b) { return b.qty; }), qs = state.bars.map(function (b) { return Number(b.qty); });
+    if (!qs.length || qs.some(function (q, i) { return qA.indexOf(q) < 0 || qs.indexOf(q) !== i; })) {
+      toast('En la variante B cada pack debe ser uno de tu oferta (' + qA.join(', ') + ' piezas), sin repetir. Puedes quitar packs, reordenarlos y cambiar todo lo demás.'); return;
+    }
+    var B = limpiaB(abModo.baseA, bDeEstado(), A), nota = resumenAB(A, B);
+    if (!nota.length) { toast('B es igual a A: cambia algo antes de ' + (t ? 'guardar' : 'empezar la prueba')); return; }
+    var nombre = barra.querySelector('[data-abnombre]').value.trim() || d.name, pctB = Math.max(5, Math.min(95, Math.round(Number(barra.querySelector('[data-abpct]').value)) || 50));
+    var vB = { letra: 'B', nombre: 'B variant', nota: nota.slice(0, 4).join(' · ') + (nota.length > 4 ? '…' : ''), config: B };
+    var prueba = t ? Object.assign({}, t, { nombre: nombre, split: 100 - pctB, variantes: [t.variantes[0], vB] })
+      : { id: 't' + Date.now().toString(36), nombre: nombre, inicio: new Date().toISOString(), split: 100 - pctB, variantes: [{ letra: 'A', nombre: 'A variant', nota: 'Tu oferta actual' }, vB] };
+    var lista = t ? d._ab.map(function (y) { return y === t ? prueba : y; }) : (d._ab || []).concat(prueba);
+    // un regalo nuevo en B también tiene que costar $0 (la caja lo agrega al carrito al desbloquearlo)
+    var regalos = ((B.gifts || {}).items || []).filter(function (g) { return g.type === 'product' && g.variantId; }).map(function (g) { return { variant: g.variantId, value: g.value }; });
+    pub.disabled = true; pub.textContent = 'Guardando…';
+    return (regalos.length ? ONB.regalarGratis(regalos) : Promise.resolve()).then(function () { return ONB.guardarAB(d._product.id, lista); }).then(function () {
+      d._ab = lista; abModo = null; pintarBarraAB(); go('deals'); verArchivo();
+      toast(t ? 'Variante B guardada' : 'Prueba A/B en marcha: ' + pctB + '% de las visitantes ve B');
+    }).catch(function (e) { toast('No se pudo guardar la prueba: ' + e.message); pintarBarraAB(); }).then(function () { pub.disabled = false; });
+  }
+  // el botón del editor (como en Kaching): la prueba parte de la oferta publicada
+  document.getElementById('setupAB').onclick = function () {
+    var d = actual && deals.filter(function (y) { return y._product && y._product.id === actual.id; })[0];
+    if (!d) { toast('Publica la oferta primero: la prueba A/B parte de la oferta publicada'); return; }
+    editarB(d, enCurso(d) || null);
+  };
+  // en la variante B no se editan precio, piezas, nombre, fechas ni mercados: son de la oferta
+  var renderEditorOrig = renderEditor;
+  renderEditor = function () {
+    renderEditorOrig.apply(this, arguments);
+    if (!abModo) return;
+    document.querySelectorAll('#v-editor [data-p]').forEach(function (i) {
+      var k = i.getAttribute('data-p');
+      if (/^bars\.\d+\.(qty|priceType|value)$/.test(k) || /^(name|discountName|market|settings\.(startDate|startTime|hasEnd|endDate|noDecimals))$/.test(k)) { i.disabled = true; i.title = 'En una prueba A/B esto es lo de tu oferta (A)'; }
+    });
+  };
+  var ins = document.getElementById('abInsights'); if (ins && ins.closest('label')) ins.closest('label').style.display = 'none'; // interruptor de muestra
+  document.addEventListener('click', function (e) { if (pop.style.display === 'block' && (e.target.closest('[data-cerrar]') || (!pop.contains(e.target) && !e.target.closest('[data-abprev], [data-abvera]')))) pop.style.display = 'none'; });
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape') pop.style.display = 'none'; });
 
   // tabla de ofertas: la flecha de una oferta sin A/B muestra una fila por barra en las mismas columnas, como Kaching

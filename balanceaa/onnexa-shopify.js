@@ -200,10 +200,41 @@
     return q('mutation($m: [MetafieldsSetInput!]!) { metafieldsSet(metafields: $m) { userErrors { field message } } }',
       { m: [{ ownerId: gid('Product', productId), namespace: NS, key: 'bundle_ab', type: 'json', value: JSON.stringify(pruebas) }] }).then(function (d) { errs(d.metafieldsSet); });
   };
-  // Ganadora B: su presentación pasa a la oferta (precios, piezas y variante no cambian; no hay que tocar descuentos).
-  ONB.guardarConfig = function (productId, cfg) {
-    return q('mutation($m: [MetafieldsSetInput!]!) { metafieldsSet(metafields: $m) { userErrors { field message } } }',
-      { m: [{ ownerId: gid('Product', productId), namespace: NS, key: KEY, type: 'json', value: JSON.stringify(cfg) }] }).then(function (d) { errs(d.metafieldsSet); });
+  // Variante B de una prueba = una copia COMPLETA de la oferta, editada en el editor. Lo que Shopify cobra (precio,
+  // descuento, piezas y variante de cada pack) siempre es lo de la oferta A, porque los descuentos automáticos valen
+  // para todas las visitantes. B puede quitar o reordenar packs y cambiar todo lo demás. pl-bundle.js hace esta
+  // misma mezcla en la tienda: si cambias una, cambia la otra.
+  ONB.AB_PACK = ['price', 'off', 'pct', 'variantId', 'compareAt'];
+  ONB.AB_B = ['title', 'preselected', 'gifts', 'style', 'perItem', 'noCompare', 'mixLabel'];
+  ONB.varianteAB = function (A, B) {
+    var c = JSON.parse(JSON.stringify(A || {})); if (!B || !B.bars) return c;
+    var porQty = {}; (c.bars || []).forEach(function (b) { porQty[b.qty] = b; });
+    var bars = B.bars.map(function (b) {
+      var a = porQty[b.qty]; if (!a) return null;
+      var n = JSON.parse(JSON.stringify(b));
+      ONB.AB_PACK.forEach(function (k) { if (a[k] != null) n[k] = a[k]; else delete n[k]; });
+      return n;
+    }).filter(Boolean);
+    if (!bars.length) return c;
+    c.bars = bars;
+    ONB.AB_B.forEach(function (k) { if (B[k] !== undefined) c[k] = JSON.parse(JSON.stringify(B[k])); else delete c[k]; });
+    c.preselected = Math.max(0, Math.min(c.preselected || 0, bars.length - 1));
+    // regalos: su umbral viene en piezas (unlockQty). Se liga al pack más chico de B que lo alcance; si ninguno llega, B no lo ofrece.
+    if (c.gifts && c.gifts.items) c.gifts.items = c.gifts.items.filter(function (g) {
+      if (g.unlockQty == null) { g.unlockAt = Math.max(1, Math.min(g.unlockAt || 1, bars.length)); return true; }
+      var mejor = -1; bars.forEach(function (b, i) { if (b.qty >= g.unlockQty && (mejor < 0 || b.qty < bars[mejor].qty)) mejor = i; });
+      if (mejor < 0) return false;
+      g.unlockAt = mejor + 1; delete g.unlockQty; return true;
+    });
+    return c;
+  };
+  ONB.regalarGratis = function (regalos) { return regalarGratis(regalos); };
+  // Ganadora B: pasa a ser la oferta (precios, piezas y variante no cambian; no hay que tocar descuentos).
+  // anterior (opcional): la oferta que se reemplaza; queda de respaldo en onnexa.bundle_anterior (la tienda no lo lee)
+  ONB.guardarConfig = function (productId, cfg, anterior) {
+    var m = [{ ownerId: gid('Product', productId), namespace: NS, key: KEY, type: 'json', value: JSON.stringify(cfg) }];
+    if (anterior) m.push({ ownerId: gid('Product', productId), namespace: NS, key: 'bundle_anterior', type: 'json', value: JSON.stringify({ guardado: new Date().toISOString(), config: anterior }) });
+    return q('mutation($m: [MetafieldsSetInput!]!) { metafieldsSet(metafields: $m) { userErrors { field message } } }', { m: m }).then(function (d) { errs(d.metafieldsSet); });
   };
 
   ONB.publish = function (productId, state, log) {
