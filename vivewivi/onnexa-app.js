@@ -530,9 +530,17 @@
     guardarPruebas(x.d, x.d._ab.concat(nueva), 'Prueba reiniciada con la misma variante B');
   }
   document.getElementById('dealRows').addEventListener('click', function (e) {
-    var b = e.target.closest('[data-abprev], [data-terminar], [data-editarb], [data-reiniciar], [data-smart]'); if (!b) return;
+    var b = e.target.closest('[data-abprev], [data-terminar], [data-editarb], [data-reiniciar], [data-smart], [data-verab], [data-act]'); if (!b) return;
     e.stopImmediatePropagation(); e.preventDefault();
-    if (b.hasAttribute('data-smart')) { var d = deals[Number(b.getAttribute('data-smart'))]; if (d && d._product) editarB(d, enCurso(d) || null); }
+    var fila = b.closest('tr[data-edit]'), d = b.hasAttribute('data-smart') ? deals[Number(b.getAttribute('data-smart'))] : fila && deals[Number(fila.getAttribute('data-edit'))];
+    if (b.hasAttribute('data-act')) menuFor = null; // cierra el menú ⋮ de la fila
+    if (b.hasAttribute('data-verab')) verArchivo();
+    else if (b.hasAttribute('data-smart') || b.getAttribute('data-act') === 'ab') {
+      if (!d || !d._product) return;
+      if (enCurso(d)) { verArchivo(); return; } // ya hay una en curso: ahí están sus números, Edit B y End A/B test
+      try { editarB(d, null); } catch (err) { abModo = null; pintarBarraAB(); toast('No se pudo abrir la prueba A/B: ' + err.message); }
+    }
+    else if (b.hasAttribute('data-act')) { if (d && d._product) abrir(d._product, d._config); } // Edit: abre ESTA oferta
     else if (b.hasAttribute('data-abprev')) verVariante(b);
     else if (b.hasAttribute('data-terminar')) abrirFin(b.getAttribute('data-terminar'));
     else if (b.hasAttribute('data-editarb')) { var x = deClave(b.getAttribute('data-editarb')); editarB(x.d, x.t); }
@@ -671,6 +679,19 @@
           cols.map(function (c) { return '<td class="num">' + (c.k === 'visitors' ? '' : c.v(b)) + '</td>'; }).join('') + '<td></td></tr>';
       }).join('');
     });
+    // Acciones de la fila. Las de la maqueta (Duplicate, Schedule, Archive, Delete, el interruptor y la selección en
+    // bloque) solo cambiaban la pantalla, no la tienda: se quitan. Quedan Edit y la prueba A/B, que sí son reales.
+    document.querySelectorAll('#dealRows tr[data-edit]').forEach(function (tr) {
+      var i = tr.getAttribute('data-edit'), d = deals[Number(i)]; if (!d || !d._product) return;
+      var corre = enCurso(d), sw = tr.querySelector('[data-toggle]'), sm = tr.querySelector('[data-smart]'), menu = tr.querySelector('.menu'), keb = tr.querySelector('[data-menu]');
+      var boton = corre ? '<button class="btn sm" data-verab="' + i + '" title="Ver los números de la prueba en curso">⚗ A/B en curso</button>'
+        : '<button class="btn sm" data-smart="' + i + '" title="Clona esta oferta en una variante B y la abre en el editor">⚗ A/B test</button>';
+      if (sm) sm.outerHTML = boton; else if (keb) keb.insertAdjacentHTML('afterend', boton);
+      if (sw) { sw.disabled = true; sw.style.cursor = 'default'; sw.title = 'Encendido = el producto está activo en Shopify. Se cambia desde Productos.'; }
+      if (menu) menu.innerHTML = '<button data-act="edit">Edit</button><button data-act="ab">' + (corre ? 'Ver prueba A/B' : '⚗ A/B test') + '</button>';
+    });
+    document.querySelectorAll('#dealRows [data-sel], #selAll').forEach(function (x) { x.style.display = 'none'; });
+    $('bulkbar').classList.add('hide');
   };
 
   deals.length = 0; renderDeals();
