@@ -3,8 +3,9 @@
    Una oferta = 1 producto de UNA variante con:
      · metafield onnexa.bundle (json) → lo lee el bloque "Packs" del theme Onnexa; cada pack = qty unidades
      · descuentos automáticos por cantidad que fijan el precio de cada pack (las ventas quedan por unidad)
-     · regalos a $0 (productos ocultos) que el bloque agrega al carrito al desbloquear el pack; no se usa BXGY
-       porque un producto dentro de un BXGY no admite otro descuento de producto fuera de Shopify Plus
+     · regalos = variante "Regalo del pack" ($0, valor tachado) del producto REAL, que sigue a la venta con su
+       precio; el bloque la agrega al desbloquear el pack. No se usa BXGY porque un producto dentro de un BXGY
+       no admite otro descuento de producto fuera de Shopify Plus (probado en Vive Wivi el 10-dic)
    gql(query, variables) lo pone quien carga el archivo: App Bridge en el admin,
    el proxy local en desarrollo, o Node en las pruebas.
    ========================================================================== */
@@ -36,11 +37,13 @@
     // visitas/elecciones/carrito por día y paquete: lo escribe cada hora el dashboard de Onnexa
     'stats: metafield(namespace: "' + NS + '", key: "bundle_stats") { value } ' +
     // pruebas A/B de la oferta: [{ id, nombre, inicio, fin, ganador, variantes: [{ letra, nombre, nota, config, visitas }] }]
-    'ab: metafield(namespace: "' + NS + '", key: "bundle_ab") { value }';
+    'ab: metafield(namespace: "' + NS + '", key: "bundle_ab") { value } ' +
+    // paquetes fijos "Pack de N" (theme-propio/packs-fijos.js): { activo, packs: { "2": { id, price } } }
+    'fijos: metafield(namespace: "' + NS + '", key: "bundle_fijos") { value }';
 
   // shortcut: lee hasta 250 productos sin paginar; las tiendas tienen ~20, paginar si pasan de 250
   ONB.listDeals = function () {
-    return q('{ products(first: 250, sortKey: UPDATED_AT, reverse: true) { nodes { ' + PRODUCT + ' } } }').then(function (d) {
+    return q('{ products(first: 250, sortKey: UPDATED_AT, reverse: true, query: "-tag:pack-fijo") { nodes { ' + PRODUCT + ' } } }').then(function (d) {
       return d.products.nodes.filter(function (p) { return p.metafield; }).map(function (p) {
         var cfg = {}; try { cfg = JSON.parse(p.metafield.value); } catch (e) {}
         return { product: p, config: cfg };
@@ -66,6 +69,8 @@
   ONB.getProduct = function (id) {
     return q('query($id: ID!) { product(id: $id) { ' + PRODUCT + ' } }', { id: gid('Product', id) }).then(function (d) {
       if (!d.product) throw new Error('No encontré el producto ' + id);
+      // la variante "Regalo del pack" ($0) no es una pieza a la venta: fuera de precios, barras y panel
+      d.product.variants.nodes = d.product.variants.nodes.filter(function (v) { return v.title !== REGALO; });
       return d.product;
     });
   };
@@ -76,12 +81,14 @@
   ONB.loadOrders = function (days) {
     var desde = new Date(Date.now() - days * 864e5).toISOString().slice(0, 10), todos = [];
     var pagina = function (cursor, n) {
-      return q('query($c: String, $q: String) { shop { timezoneOffsetMinutes } orders(first: 100, after: $c, query: $q, sortKey: CREATED_AT) { pageInfo { hasNextPage endCursor } nodes { id name createdAt cancelledAt discountCodes displayFinancialStatus ' +
-        'currentTotalPriceSet { shopMoney { amount } } lineItems(first: 25) { nodes { quantity variantTitle originalTotalSet { shopMoney { amount } } discountAllocations { allocatedAmountSet { shopMoney { amount } } } customAttributes { key value } product { id } } } } } }',
+      return q('query($c: String, $q: String) { shop { timezoneOffsetMinutes } orders(first: 100, after: $c, query: $q, sortKey: CREATED_AT) { pageInfo { hasNextPage endCursor } nodes { id name createdAt cancelledAt discountCodes displayFinancialStatus customAttributes { key value } ' +
+        'currentTotalPriceSet { shopMoney { amount } } lineItems(first: 25) { nodes { quantity variantTitle originalTotalSet { shopMoney { amount } } discountAllocations { allocatedAmountSet { shopMoney { amount } } } customAttributes { key value } product { id } lineItemGroup { title } } } } } }',
         { c: cursor, q: 'created_at:>=' + desde }).then(function (d) {
           ONB.offsetMin = d.shop.timezoneOffsetMinutes; // los períodos del panel van en días de la tienda
           d.orders.nodes.forEach(function (o) {
             if (o.cancelledAt) return;
+            // 12-dic: la prueba A/B también viaja en el pedido (_pb_ab_<prueba>): las piezas de un pack fijo pierden _pb_ab
+            var abPedido = (o.customAttributes || []).filter(function (a) { return a.key.indexOf('_pb_ab_') === 0; }).map(function (a) { return a.value; }).join(',');
             var lineas = o.lineItems.nodes.map(function (l) {
               var at = {}; (l.customAttributes || []).forEach(function (a) { at[a.key] = a.value; });
               var kb = at.__kaching_bundles || '';
@@ -90,8 +97,9 @@
               var desc = (l.discountAllocations || []).reduce(function (a, x) { return a + Number(x.allocatedAmountSet.shopMoney.amount); }, 0);
               // piezas reales: en el esquema viejo el pack era una variante "2 piezas"/"3 piezas" con cantidad 1
               var m = String(l.variantTitle || '').match(/(\d+)\s*piezas?/i), piezas = (m ? Number(m[1]) : 1) * l.quantity;
-              return { qty: l.quantity, piezas: piezas, ab: at._pb_ab || '', total: Number(l.originalTotalSet.shopMoney.amount) - desc, product: l.product && l.product.id,
-                pack: !!(at._pb_bar || at._pb_deal || (kb && kb.indexOf('"gift"') < 0)) && piezas > 1, gift: !!(at._pb_gift || kb.indexOf('"gift"') >= 0) };
+              return { qty: l.quantity, piezas: piezas, ab: at._pb_ab || (l.lineItemGroup ? abPedido : ''), total: Number(l.originalTotalSet.shopMoney.amount) - desc, product: l.product && l.product.id,
+                // paquete fijo (12-dic): Shopify entrega sus piezas sin las propiedades del carrito, pero con lineItemGroup "Pack de N · …"
+                pack: !!(at._pb_bar || at._pb_deal || l.lineItemGroup || (kb && kb.indexOf('"gift"') < 0)) && piezas > 1, gift: !!(at._pb_gift || kb.indexOf('"gift"') >= 0) };
             });
             todos.push({ id: o.id, name: o.name, codigos: o.discountCodes || [], pago: o.displayFinancialStatus, t: new Date(o.createdAt).getTime(), total: Number(o.currentTotalPriceSet.shopMoney.amount), lineas: lineas, pack: lineas.some(function (l) { return l.pack; }) });
           });
@@ -279,6 +287,8 @@
   };
   // Gana una B con precio propio: los descuentos automáticos de la oferta se rehacen con sus precios (igual que un Publish).
   ONB.descuentosDe = function (p, cfg, log) {
+    var rg = ONB.registroFijos(p);
+    if (rg && rg.activo) return Promise.resolve(cfg.discounts || {}); // con paquetes fijos no hay descuentos por cantidad (12-dic)
     var pr = ONB.preciosDe(p);
     var state = { name: cfg.name, discountName: cfg.discountName, on: { gifts: false }, gifts: { items: [] }, _fechas: { start: cfg.start, end: cfg.end },
       bars: cfg.bars.map(function (b) { return { qty: b.qty, title: b.title, priceType: b.pct != null ? 'percent' : 'amount', value: b.pct != null ? b.pct : b.off != null ? b.off : pr.unitPrice * b.qty - b.price }; }) };
@@ -312,25 +322,161 @@
       base = p.variants.nodes[0];
       unitPrice = Number(base.price); unitCompare = Number(base.compareAtPrice || base.price);
       var priceOf = ONB.priceOf(unitPrice);
+      var reg = ONB.registroFijos(p), fijos = !!(reg && reg.activo);
+      var armar = function (discounts) { return armarConfig(p, state, cfgOld, { unitPrice: unitPrice, unitCompare: unitCompare, discounts: discounts, porPiezas: porPiezas, priceOf: priceOf, multi: multi, base: base }); };
+      if (fijos) {
+        // 12-dic: con paquetes fijos cada pack es un producto con SU precio; los descuentos por cantidad quedan como están
+        // (apagados a propósito) y el precio nuevo va a la variante del "Pack de N" + el registro, todo o nada.
+        var cfgF = armar(cfgOld.discounts || {});
+        var rev = ONB.revisarPrecios(cfgF.bars, { unitPrice: unitPrice, reg: reg, anterior: cfgOld, porPiezas: porPiezas });
+        if (rev.errores.length) return Promise.reject(new Error(rev.errores.join(' · ')));
+        var regalos = state.on.gifts ? state.gifts.items.filter(function (g) { return g.type === 'product' && g.variant; }) : [];
+        return (regalos.length ? (log('Dejando ' + regalos.length + ' regalo(s) a $0…'), regalarGratis(regalos)) : Promise.resolve())
+          .then(function () { return guardarConPacks(p, armar(cfgOld.discounts || {}), cfgOld, reg, log); });
+      }
       return sincronizarDescuentos(p, state, base, unitPrice, priceOf, cfgOld.discounts || {}, log, multi, porPiezas).then(function (discounts) {
-        var cfg = ONB.configFromState(state, {
-          dealId: cfgOld.dealId || p.handle, unitCompare: unitCompare, unitPrice: unitPrice, discounts: discounts, porPiezas: porPiezas,
-          // con modelos, el bloque agrega el modelo que la clienta eligió en la página: no se fija ninguno
-          priceOf: priceOf, variantOf: function () { return multi ? null : num(base.id); }
-        });
-        // lo que el editor no maneja pero la oferta ya tenía (miniatura, tachado "N × precio"): se conserva
-        if (cfgOld.thumb) cfg.thumb = cfgOld.thumb;
-        var p1 = (cfg.bars.filter(function (b) { return b.qty === 1; })[0] || {}).price;
-        cfg.bars.forEach(function (b) {
-          var vieja = (cfgOld.bars || []).filter(function (x) { return x.qty === b.qty; })[0];
-          if (vieja && vieja.compareAt && p1) b.compareAt = b.qty * p1;
-        });
+        var cfg = armar(discounts);
         log('Guardando la oferta en el producto…');
         return q('mutation($m: [MetafieldsSetInput!]!) { metafieldsSet(metafields: $m) { userErrors { field message } } }',
           { m: [{ ownerId: p.id, namespace: NS, key: KEY, type: 'json', value: JSON.stringify(cfg) }] }).then(function (d) { errs(d.metafieldsSet); return { product: p, config: cfg }; });
       });
     });
   };
+  function armarConfig(p, state, cfgOld, c) {
+    var cfg = ONB.configFromState(state, {
+      dealId: cfgOld.dealId || p.handle, unitCompare: c.unitCompare, unitPrice: c.unitPrice, discounts: c.discounts, porPiezas: c.porPiezas,
+      // con modelos, el bloque agrega el modelo que la clienta eligió en la página: no se fija ninguno
+      priceOf: c.priceOf, variantOf: function () { return c.multi ? null : num(c.base.id); }
+    });
+    // lo que el editor no maneja pero la oferta ya tenía (miniatura, tachado "N × precio"): se conserva
+    if (cfgOld.thumb) cfg.thumb = cfgOld.thumb;
+    var p1 = (cfg.bars.filter(function (b) { return b.qty === 1; })[0] || {}).price;
+    cfg.bars.forEach(function (b) {
+      var vieja = (cfgOld.bars || []).filter(function (x) { return x.qty === b.qty; })[0];
+      if (vieja && vieja.compareAt && p1) b.compareAt = b.qty * p1;
+    });
+    return cfg;
+  }
+
+  /* --------------------------------------------- paquetes fijos (12-dic) */
+  ONB.registroFijos = function (p) { try { var r = JSON.parse((p && p.fijos || {}).value || 'null'); return r && r.packs ? r : null; } catch (e) { return null; } };
+  // Precios de las variantes de un "Pack de N" (pura). Una variante: el precio del pack tal cual. Con modelos: una variante
+  // por combinación = suma de sus piezas − off (o −pct %). Tachado = suma de los tachados de las piezas (como el carrito).
+  ONB.preciosPacks = function (bar, reales, variantesPack, multi, unitNuevo) {
+    var off = bar.off != null ? Number(bar.off) : 0, cambios = [], mapa = {};
+    variantesPack.forEach(function (v) {
+      var piezas = multi
+        ? v.selectedOptions.slice().sort(function (x, y) { return num(x.name.split(' ').pop()) - num(y.name.split(' ').pop()); })
+            .map(function (so) { return reales.filter(function (r) { return r.title === so.value; })[0]; })
+        : Array.apply(null, Array(bar.qty)).map(function () { return reales[0]; });
+      if (piezas.some(function (x) { return !x; })) throw new Error('Pack de ' + bar.qty + ': no reconozco el modelo de ' + JSON.stringify(v.selectedOptions));
+      var precioPieza = function (x) { return !multi && unitNuevo ? unitNuevo : Number(x.price); };
+      var suma = piezas.reduce(function (a, x) { return a + precioPieza(x); }, 0);
+      var cents = !multi ? Math.round(Number(bar.price) * 100) : Math.max(0, Math.round(bar.pct != null ? suma * (100 - bar.pct) : (suma - off) * 100));
+      var tach = Math.round(piezas.reduce(function (a, x) { return a + Math.max(Number(x.compareAtPrice) || 0, precioPieza(x)); }, 0) * 100);
+      cambios.push({ id: v.id, price: (cents / 100).toFixed(2), compareAtPrice: tach > cents ? (tach / 100).toFixed(2) : null, taxable: false }); // ningún pack cobra impuestos (Shopify los crea con impuesto)
+      mapa[piezas.map(function (x) { return num(x.id); }).join(',')] = [num(v.id), cents];
+    });
+    var solo = mapa[Object.keys(mapa)[0]];
+    if (!solo) throw new Error('El "Pack de ' + bar.qty + '" no tiene variantes');
+    return { cambios: cambios, entrada: multi ? { mapa: mapa } : { id: solo[0], price: solo[1] / 100 } };
+  };
+  // Revisión de precios (pura) para el panel, Publish y Claude. errores = no se publica; avisos = se publica si confirman.
+  ONB.revisarPrecios = function (bars, ctx) {
+    ctx = ctx || {};
+    var errores = [], avisos = [], filas = [], vistos = {}, reg = ctx.reg && ctx.reg.activo ? ctx.reg : null;
+    var anteriores = {}; ((ctx.anterior || {}).bars || []).forEach(function (b) { anteriores[b.qty] = Number(b.price); });
+    var uno = bars.filter(function (b) { return Number(b.qty) === 1; })[0], unit = uno ? Number(uno.price) : Number(ctx.unitPrice) || 0;
+    if (reg && uno && ctx.unitPrice && !ctx.porPiezas && Math.abs(Number(uno.price) - ctx.unitPrice) > 0.005)
+      avisos.push('La pieza suelta cambia de $' + ctx.unitPrice + ' a $' + Number(uno.price) + ': es el precio del producto en toda la tienda (y en el catálogo de Meta)');
+    bars.slice().sort(function (a, b) { return a.qty - b.qty; }).forEach(function (b) {
+      var qn = Number(b.qty), pr = Number(b.price);
+      if (!(qn >= 1) || Math.round(qn) !== qn) { errores.push('Cantidad inválida: "' + b.qty + '"'); return; }
+      if (vistos[qn]) errores.push('Hay dos packs de ' + qn + ' piezas'); vistos[qn] = true;
+      if (b.pct != null && !(b.pct > 0 && b.pct < 100)) errores.push('Pack de ' + qn + ': el % debe estar entre 1 y 99');
+      if (!ctx.porPiezas && !(pr > 0)) errores.push('Pack de ' + qn + ': el precio está vacío o en $0');
+      if (reg && qn > 1 && !reg.packs[qn]) errores.push('El "Pack de ' + qn + '" no existe en la tienda: pídele a Claude que lo cree antes de publicar (packs-fijos.js crear)');
+      filas.push({ qty: qn, total: pr, porPieza: Math.round(pr / qn * 100) / 100, ahorro: unit ? Math.round((unit * qn - pr) * 100) / 100 : 0,
+        antes: anteriores[qn] != null ? anteriores[qn] : null, enTienda: qn === 1 ? 'pieza suelta' : reg && reg.packs[qn] ? 'Pack de ' + qn : '—' });
+    });
+    if (!ctx.porPiezas) filas.forEach(function (f, i) {
+      var prev = filas[i - 1];
+      if (prev && f.porPieza > prev.porPieza + 0.005) avisos.push('El pack de ' + f.qty + ' sale más caro por pieza ($' + f.porPieza + ') que el de ' + prev.qty + ' ($' + prev.porPieza + ')');
+      if (f.qty > 1 && unit && f.total > unit * f.qty + 0.005) avisos.push('El pack de ' + f.qty + ' ($' + f.total + ') cuesta más que ' + f.qty + ' piezas sueltas ($' + unit * f.qty + ')');
+      if (f.antes && Math.abs(f.total - f.antes) / f.antes > 0.3) avisos.push('El pack de ' + f.qty + ' cambia más de 30 %: $' + f.antes + ' → $' + f.total);
+    });
+    return { errores: errores, avisos: avisos, filas: filas };
+  };
+  // Vista previa de Publish (no escribe nada): lo que la clienta pagará por pack, antes → después, con avisos
+  ONB.revisarPublicacion = function (productId, state) {
+    return ONB.getProduct(productId).then(function (p) {
+      var cfgOld = {}; try { cfgOld = JSON.parse((p.metafield || {}).value || '{}'); } catch (e) {}
+      var base = p.variants.nodes[0], unitPrice = Number(base.price), precios = p.variants.nodes.map(function (v) { return Number(v.price); });
+      var porPiezas = precios.some(function (x) { return x !== precios[0]; }), reg = ONB.registroFijos(p);
+      var cfg = armarConfig(p, state, cfgOld, { unitPrice: unitPrice, unitCompare: Number(base.compareAtPrice || base.price), discounts: cfgOld.discounts || {}, porPiezas: porPiezas, priceOf: ONB.priceOf(unitPrice), multi: p.variants.nodes.length > 1, base: base });
+      var r = ONB.revisarPrecios(cfg.bars, { unitPrice: unitPrice, reg: reg, anterior: cfgOld, porPiezas: porPiezas });
+      r.fijos = !!(reg && reg.activo); r.unitPrice = unitPrice;
+      return r;
+    });
+  };
+  function variantesDe(pid) {
+    var out = [];
+    var pagina = function (after) {
+      return q('query($id: ID!, $a: String) { product(id: $id) { variants(first: 250, after: $a) { nodes { id price compareAtPrice selectedOptions { name value } } pageInfo { hasNextPage endCursor } } } }', { id: pid, a: after })
+        .then(function (d) { if (!d.product) throw new Error('No encontré el producto del pack'); var v = d.product.variants; out.push.apply(out, v.nodes); return v.pageInfo.hasNextPage ? pagina(v.pageInfo.endCursor) : out; });
+    };
+    return pagina(null);
+  }
+  function precioVariantes(pid, cambios) { // de 100 en 100: una sola llamada con cientos de variantes se pasa del límite de Shopify
+    var paso = Promise.resolve();
+    for (var i = 0; i < cambios.length; i += 100) (function (lote) {
+      paso = paso.then(function () { return q('mutation($p: ID!, $v: [ProductVariantsBulkInput!]!) { productVariantsBulkUpdate(productId: $p, variants: $v) { userErrors { field message } } }', { p: pid, v: lote }).then(function (d) { errs(d.productVariantsBulkUpdate); }); });
+    })(cambios.slice(i, i + 100));
+    return paso;
+  }
+  // Escribe precios de los packs (y de la pieza suelta si cambió) y después, en UNA llamada, la oferta + el registro + el
+  // respaldo. Si algo falla, los precios vuelven a como estaban: la caja y el carrito nunca quedan desalineados.
+  function guardarConPacks(p, cfg, cfgOld, reg, log) {
+    var reales = p.variants.nodes, multi = reales.length > 1, base = reales[0], hechos = [], nuevo = JSON.parse(JSON.stringify(reg));
+    var uno = cfg.bars.filter(function (b) { return b.qty === 1; })[0];
+    var unitNuevo = !multi && uno && Number(uno.price) > 0 && Number(uno.price) !== Number(base.price) ? Number(uno.price) : null;
+    var paso = Promise.resolve();
+    if (unitNuevo) paso = paso.then(function () {
+      log('Precio de 1 pieza: $' + Number(base.price) + ' → $' + unitNuevo + '…');
+      hechos.push({ pid: p.id, antes: [{ id: base.id, price: base.price, compareAtPrice: base.compareAtPrice }] });
+      return precioVariantes(p.id, [{ id: base.id, price: unitNuevo.toFixed(2) }]);
+    });
+    if (unitNuevo) cfg.bars.forEach(function (b) { if (b.pct == null) b.off = Math.max(0, Math.round((unitNuevo * b.qty - b.price) * 100) / 100); });
+    cfg.bars.filter(function (b) { return b.qty > 1; }).forEach(function (bar) {
+      var k = String(bar.qty), previo = reg.packs[k];
+      var vid = previo.id || (previo.mapa && previo.mapa[Object.keys(previo.mapa)[0]][0]);
+      paso = paso.then(function () {
+        log('Precio del Pack de ' + k + '…');
+        return q('query($id: ID!) { productVariant(id: $id) { product { id } } }', { id: gid('ProductVariant', vid) });
+      }).then(function (d) {
+        if (!d.productVariant) throw new Error('El "Pack de ' + k + '" ya no existe en Shopify: pídele a Claude que lo vuelva a crear');
+        var pid = d.productVariant.product.id;
+        return variantesDe(pid).then(function (vs) {
+          var r = ONB.preciosPacks(bar, reales, vs, multi, unitNuevo);
+          nuevo.packs[k] = Object.assign(r.entrada, previo.t ? { t: previo.t } : {});
+          hechos.push({ pid: pid, antes: vs.map(function (v) { return { id: v.id, price: v.price, compareAtPrice: v.compareAtPrice }; }) });
+          return precioVariantes(pid, r.cambios);
+        });
+      });
+    });
+    return paso.then(function () {
+      log('Guardando la oferta y los packs…');
+      var m = [{ ownerId: p.id, namespace: NS, key: KEY, type: 'json', value: JSON.stringify(cfg) },
+        { ownerId: p.id, namespace: NS, key: 'bundle_fijos', type: 'json', value: JSON.stringify(nuevo) },
+        { ownerId: p.id, namespace: NS, key: 'bundle_anterior', type: 'json', value: JSON.stringify({ guardado: new Date().toISOString(), config: cfgOld, fijos: reg }) }];
+      return q('mutation($m: [MetafieldsSetInput!]!) { metafieldsSet(metafields: $m) { userErrors { field message } } }', { m: m }).then(function (d) { errs(d.metafieldsSet); });
+    }).then(function () { return { product: p, config: cfg, fijos: nuevo }; }, function (e) {
+      log('Algo falló: regresando los precios como estaban…');
+      return hechos.reduceRight(function (pp, h) { return pp.then(function () { return precioVariantes(h.pid, h.antes).catch(function () {}); }); }, Promise.resolve())
+        .then(function () { throw e; });
+    });
+  }
+  ONB.guardarConPacks = guardarConPacks;
 
   // Migración: productos a los que una versión anterior les creó la opción "Paquete" con variantes 2/3 piezas.
   // Borra esas variantes, quita la opción (la de 1 pieza vuelve a ser la única, "Default Title") y limpia el SKU "-x1".
@@ -397,19 +543,34 @@
     return paso.then(function () { return nuevos; });
   }
 
+  // El producto del regalo CONSERVA su precio y su página de venta (10-dic, probado en Vive Wivi):
+  // el regalo del carrito es una variante aparte "Regalo del pack" ($0, valor tachado). Así no hay BXGY
+  // ni pelea de descuentos, y el theme la esconde del selector. Aquí se crea (o actualiza) esa variante
+  // y se cambia g.variant en el estado ANTES de escribir la config, para que el bloque agregue la de $0.
+  var REGALO = 'Regalo del pack';
   function regalarGratis(regalos) {
     var ids = regalos.map(function (g) { return gid('ProductVariant', g.variant); });
-    return q('query($ids: [ID!]!) { nodes(ids: $ids) { ... on ProductVariant { id price compareAtPrice product { id } } } }', { ids: ids }).then(function (d) {
-      var porProducto = {};
-      d.nodes.forEach(function (v, i) {
-        if (!v) throw new Error('No existe la variante del regalo ' + regalos[i].variant);
-        var valor = Number(regalos[i].value || v.compareAtPrice || v.price || 0);
-        if (Number(v.price) === 0 && Number(v.compareAtPrice || 0) === valor) return;
-        (porProducto[v.product.id] = porProducto[v.product.id] || []).push({ id: v.id, price: '0.00', compareAtPrice: valor ? valor.toFixed(2) : null });
-      });
-      return Object.keys(porProducto).reduce(function (p, pid) {
-        return p.then(function () {
-          return q('mutation($id: ID!, $v: [ProductVariantsBulkInput!]!) { productVariantsBulkUpdate(productId: $id, variants: $v) { userErrors { field message } } }', { id: pid, v: porProducto[pid] }).then(function (r) { errs(r.productVariantsBulkUpdate); });
+    return q('query($ids: [ID!]!) { nodes(ids: $ids) { ... on ProductVariant { id title price compareAtPrice product { id title options { name } variants(first: 100) { nodes { id title price } } } } } }', { ids: ids }).then(function (d) {
+      return d.nodes.reduce(function (paso, v, i) {
+        return paso.then(function () {
+          var g = regalos[i];
+          if (!v) throw new Error('No existe la variante del regalo ' + g.variant);
+          var valor = Number(g.value || v.compareAtPrice || v.price || 0);
+          if (v.title === REGALO) return; // ya apunta a la variante regalo
+          if (Number(v.price) === 0) return; // ya es gratis (regalos de Pleena): no hay nada que crear
+          var ya = v.product.variants.nodes.filter(function (x) { return x.title === REGALO; })[0];
+          if (ya) { g.variant = num(ya.id); return; }
+          if (v.product.options.length > 1) throw new Error('"' + v.product.title + '" tiene varias opciones; crea a mano la variante "' + REGALO + '" a $0 y usa esa en el regalo.');
+          if (v.title === 'Default Title') {
+            // producto de variante única: crear por GraphQL BORRA la "Default Title" (probado 10-dic en VW,
+            // cubos quedó vendiéndose a $0). Por REST sí conviven, así que esos van por ONB.rest.
+            if (!ONB.rest) throw new Error('"' + v.product.title + '" es de variante única: la variante regalo se crea por REST. Publica esta oferta desde el script de la tienda (onb-*.js), no desde el panel.');
+            return ONB.rest('POST', 'products/' + num(v.product.id) + '/variants.json', { variant: { option1: REGALO, price: '0.00', compare_at_price: valor ? valor.toFixed(2) : null, taxable: false, inventory_policy: 'continue' } })
+              .then(function (r) { if (!r.variant) throw new Error('REST no creó la variante regalo: ' + JSON.stringify(r).slice(0, 150)); g.variant = r.variant.id; });
+          }
+          return q('mutation($id: ID!, $v: [ProductVariantsBulkInput!]!) { productVariantsBulkCreate(productId: $id, variants: $v) { productVariants { id } userErrors { field message } } }',
+            { id: v.product.id, v: [{ price: '0.00', compareAtPrice: valor ? valor.toFixed(2) : null, taxable: false, inventoryPolicy: 'CONTINUE', optionValues: [{ optionName: v.product.options[0].name, name: REGALO }] }] })
+            .then(function (r) { errs(r.productVariantsBulkCreate); g.variant = num(r.productVariantsBulkCreate.productVariants[0].id); });
         });
       }, Promise.resolve());
     });

@@ -45,6 +45,7 @@
           _ab: (function () { try { return JSON.parse(x.product.ab.value) || []; } catch (e) { return []; } })()
         });
       });
+      if (pedidos.length && typeof metricasOfertas === 'function') metricasOfertas(); // tras Publicar no quedan en "—"
       renderDeals(); if (typeof renderKpis === 'function') renderKpis();
     }).catch(function (e) { ONB.fallo('las ofertas', e.message); });
   }
@@ -181,12 +182,32 @@
     var aviso = '¿Publicar la oferta de "' + actual.title + '"?\n\nSe actualizan la caja de ofertas y los descuentos de los paquetes' +
       (actual.variants.nodes.length > 1 ? ' (valen para cualquier modelo)' : '') + '. El producto y sus variantes no se tocan.' +
       (distintos(actual) ? '\n\nSus piezas cuestan distinto: en la tienda la clienta elige las piezas de cada paquete y se le resta el descuento de ese paquete ("Amount off" o "Percentage off").' : '');
-    if (!window.confirm(aviso)) return;
     // Visibility → Markets: guarda los países del mercado elegido (All markets = en todos)
     var mk = (window.__mercados || []).filter(function (m) { return m.nombre === state.market; })[0];
     state.paises = mk ? mk.paises.map(function (x) { return x.code; }) : null;
-    pub.disabled = true; pub.textContent = 'Publicando…';
-    ONB.publish(actual.id, state, function (m) { pub.textContent = m; })
+    pub.disabled = true; pub.textContent = 'Revisando precios…';
+    // primero la vista previa (no escribe nada): lo que pagará la clienta por pack, antes → después
+    ONB.revisarPublicacion(actual.id, state).then(function (r) {
+      var $f = function (n) { return '$' + Number(n).toLocaleString('es-MX', { maximumFractionDigits: 2 }); };
+      var tabla = r.filas.map(function (f) {
+        return (f.qty === 1 ? '1 pieza' : 'Pack de ' + f.qty) + ': ' + (f.antes != null && f.antes !== f.total ? $f(f.antes) + ' → ' : '') + $f(f.total) +
+          (f.qty > 1 ? '  (' + $f(f.porPieza) + ' c/u' + (f.ahorro > 0 ? ', ahorra ' + $f(f.ahorro) : '') + ')' : '');
+      }).join('\n');
+      if (r.errores.length) { toast('No se publicó: ' + r.errores.join(' · ')); window.alert('No se puede publicar todavía:\n\n• ' + r.errores.join('\n• ')); return false; }
+      var texto = r.fijos
+        ? '¿Publicar la oferta de "' + actual.title + '"?\n\nAsí quedará en la tienda (cada pack es su propio artículo, con este precio):\n\n' + tabla +
+          '\n\nSe actualizan la caja de ofertas y el precio de cada "Pack de N". Los packs nunca se juntan en el carrito.'
+        : aviso + '\n\n' + tabla;
+      if (r.avisos.length) texto += '\n\n⚠ Revisa:\n• ' + r.avisos.join('\n• ');
+      return window.confirm(texto);
+    }).then(function (ok) {
+      if (!ok) { pub.disabled = false; pub.textContent = 'Publish'; return; }
+      pub.textContent = 'Publicando…';
+      return publicar();
+    }).catch(function (e) { pub.disabled = false; pub.textContent = 'Publish'; toast('No se pudo revisar: ' + e.message); });
+  };
+  function publicar() {
+    return ONB.publish(actual.id, state, function (m) { pub.textContent = m; })
       .then(function (r) { actual = r.product; pub.textContent = '✓ Publicado'; toast('Oferta publicada en tu tienda'); return cargarOfertas(); })
       .catch(function (e) { pub.textContent = 'Publish'; toast('No se pudo publicar: ' + e.message); })
       .finally(function () { pub.disabled = false; setTimeout(function () { pub.textContent = 'Publish'; }, 2500); });
@@ -394,7 +415,7 @@
   var fechaCorta = function (t) { var d = new Date(t); return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) + ", '" + String(d.getFullYear()).slice(2); };
   function metricasAB(d, t, letra, cfg) {
     var ini = Date.parse(t.inicio), fin = t.fin ? Date.parse(t.fin) : Date.now();
-    var tag = t.id + ':', filtro = function (l) { return letra ? l.ab === tag + letra : l.ab.indexOf(tag) === 0; };
+    var tag = t.id + ':', filtro = function (l) { return String(l.ab).split(',').some(function (x) { return letra ? x === tag + letra : x.indexOf(tag) === 0; }); };
     var p = porPaquete(d, ini, fin, filtro), tot = function (k) { return p.filas.reduce(function (a, f) { return a + f[k]; }, 0); };
     // visitantes únicos por variante: los cuenta el dashboard (bundle_stats.ab); si no hay, los de la prueba guardada
     var vs = (t.variantes || []).filter(function (v) { return !letra || v.letra === letra; }), cuenta = (d._stats && d._stats.ab) || {};
@@ -762,6 +783,29 @@
       }
     });
   };
+  // Escalera de precios (como Kaching): total, precio por pieza, ahorro y "antes → ahora" de cada pack mientras se edita
+  function pintarEscalera() {
+    var add = document.getElementById('addBar'), caja = document.getElementById('onxEscalera');
+    if (!add || !actual || distintos(actual)) { if (caja) caja.remove(); return; }
+    if (!caja) { caja = document.createElement('div'); caja.id = 'onxEscalera'; add.parentNode.parentNode.insertBefore(caja, add.parentNode); }
+    var cfgOld = {}; try { cfgOld = JSON.parse((actual.metafield || {}).value || '{}'); } catch (e) {}
+    var pr = ONB.priceOf(UNIT_PRICE), reg = ONB.registroFijos(actual);
+    var r = ONB.revisarPrecios(state.bars.map(function (b) { return { qty: Number(b.qty), price: pr(b) }; }), { unitPrice: UNIT_PRICE, reg: reg, anterior: cfgOld });
+    var $f = function (n) { return '$' + Number(n).toLocaleString('es-MX', { maximumFractionDigits: 2 }); };
+    var td = 'padding:5px 6px;border-bottom:1px solid #eee;text-align:right;white-space:nowrap';
+    caja.innerHTML = '<div style="margin:10px 0;padding:10px;border:1px solid #e3e3e3;border-radius:10px;background:#fafafa;font-size:12px;overflow-x:auto">' +
+      '<b style="font-size:13px">Así cobra la tienda</b>' + (reg && reg.activo ? ' <span style="color:#2e7d32">· cada pack es su propio artículo</span>' : '') +
+      '<table style="width:100%;border-collapse:collapse;margin-top:6px"><tr style="color:#777"><th style="text-align:left">Pack</th><th style="' + td + '">Total</th><th style="' + td + '">c/u</th><th style="' + td + '">Ahorro</th></tr>' +
+      r.filas.map(function (f) {
+        return '<tr><td style="padding:5px 6px;border-bottom:1px solid #eee">' + (f.qty === 1 ? '1 pieza' : 'Pack de ' + f.qty) + '</td>' +
+          '<td style="' + td + '">' + (f.antes != null && Math.abs(f.antes - f.total) > 0.005 ? '<s style="color:#999">' + $f(f.antes) + '</s> ' : '') + '<b>' + $f(f.total) + '</b></td>' +
+          '<td style="' + td + '">' + $f(f.porPieza) + '</td><td style="' + td + '">' + (f.ahorro > 0 ? $f(f.ahorro) + ' (' + Math.round(f.ahorro / (f.total + f.ahorro) * 100) + '%)' : '—') + '</td></tr>';
+      }).join('') + '</table>' +
+      r.errores.map(function (x) { return '<p style="margin:6px 0 0;color:#c62828">✖ ' + esc(x) + '</p>'; }).join('') +
+      r.avisos.map(function (x) { return '<p style="margin:6px 0 0;color:#b26a00">⚠ ' + esc(x) + '</p>'; }).join('') + '</div>';
+  }
+  var renderPreviewOrig = renderPreview;
+  renderPreview = function () { renderPreviewOrig.apply(this, arguments); try { pintarEscalera(); } catch (e) { /* la escalera nunca debe tumbar el editor */ } };
   var ins = document.getElementById('abInsights'); if (ins && ins.closest('label')) ins.closest('label').style.display = 'none'; // interruptor de muestra
   document.addEventListener('click', function (e) { if (pop.style.display === 'block' && (e.target.closest('[data-cerrar]') || (!pop.contains(e.target) && !e.target.closest('[data-abprev], [data-abvera]')))) pop.style.display = 'none'; });
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape') pop.style.display = 'none'; });

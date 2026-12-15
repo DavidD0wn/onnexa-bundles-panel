@@ -1087,12 +1087,12 @@ ep.addEventListener("click",e=>{
     const a=q("[data-baract]").dataset.baract, i=barMenu, B=state.bars; barMenu=null;
     if(a==="up"&&i>0) [B[i-1],B[i]]=[B[i],B[i-1]];
     if(a==="down"&&i<B.length-1) [B[i+1],B[i]]=[B[i],B[i+1]];
-    if(a==="dup") B.splice(i+1,0,{...B[i], title:B[i].title+" (copy)"});
+    if(a==="dup") B.splice(i+1,0,{...B[i], qty:Math.max(...B.map(x=>+x.qty||0))+1, title:B[i].title+" (copy)"});
     if(a==="del"&&B.length>1){ B.splice(i,1); state.badges=state.badges.filter(x=>x.bar!==i).map(x=>({...x,bar:x.bar>i?x.bar-1:x.bar})); }
     state.preselected=Math.min(state.preselected,B.length-1); previewSel=Math.min(previewSel,B.length-1); storeSel=Math.min(storeSel,B.length-1);
     renderEditor(); return;
   }
-  if(e.target.id==="addBar"){ const last=state.bars[state.bars.length-1], n=last.qty+1; state.bars.push({...last, qty:n, priceType:"fixed", value:last.value+350, title:"Compra "+n, label:""}); openAcc.add("bar"+(state.bars.length-1)); renderEditor(); return; }
+  if(e.target.id==="addBar"){ const last=state.bars[state.bars.length-1], n=last.qty+1; state.bars.push({...last, qty:n, value:last.priceType==="fixed"?Math.round(last.value/last.qty*n):last.value, title:"Compra "+n, label:""}); openAcc.add("bar"+(state.bars.length-1)); renderEditor(); return; }
   if(e.target.id==="addBadge"){ state.badges.push({bar:0, style:"simple", text:"Nuevo", size:12, color:"#ffffff", bg:state.style.colors.border}); renderEditor(); return; }
   if(q("[data-delbadge]")){ state.badges.splice(+q("[data-delbadge]").dataset.delbadge,1); renderEditor(); return; }
   if(e.target.id==="addGift"){ const g=state.gifts.items; g.push({...(g[g.length-1]||{}), type:"product", product:"Elige un producto →", value:0, variant:null, img:"", only:false, qty:1, label:"Gratis", crossed:"{{original_total}}", title:"{{product}}", locked:"", subsOnly:false, excludeRates:false, unlockAt:Math.min(state.bars.length,(g[g.length-1]||{unlockAt:0}).unlockAt+1)}); renderEditor(); return; }
@@ -1109,7 +1109,7 @@ function onField(e){
   if(t.dataset.preselect!==undefined){ state.preselected=+t.dataset.preselect; previewSel=storeSel=state.preselected; renderEditor(); return; }
   if(t.dataset.giftunlock!==undefined){ const [u,o]=t.value.split("|").map(Number), g=state.gifts.items[+t.dataset.giftunlock]; g.unlockAt=u; g.only=!!o; renderPreview(); return; }
   const p=t.dataset.p; if(!p) return;
-  let v = t.type==="checkbox" ? t.checked : t.dataset.t==="num" ? (+t.value||0) : t.value;
+  let v = t.type==="checkbox" ? t.checked : t.dataset.t==="num" ? (t.value===""&&/\.value$/.test(p) ? "" : (+t.value||0)) : t.value;
   setPath(state,p,v);
   ep.querySelectorAll(`[data-p="${p}"]`).forEach(o=>{ if(o!==t && o.type!=="checkbox") o.value=v; });
   ep.querySelectorAll(`[data-bind="${p}"]`).forEach(o=>o.textContent=v);
@@ -1208,7 +1208,7 @@ $("drawer").addEventListener("click",e=>{ if(e.target.id==="drawer") e.currentTa
 /* INIT */
 renderKpis(); renderDeals(); renderMetrics(); renderATables();
 </script>
-<script src="onnexa-shopify.js?v=mxhwtgw2"></script>
-<script src="onnexa-app.js?v=mxhwtgw2"></script>
+<script src="onnexa-shopify.js?v=mxp3vhz4"></script>
+<script src="onnexa-app.js?v=mxp3vhz4"></script>
 </body>
 </html>
